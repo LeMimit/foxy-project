@@ -4,15 +4,16 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
 import os
 
+
+logger = logging.getLogger(__name__)
+
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import Iterator
 
 import click
 
@@ -27,11 +28,11 @@ from foxy_project.config.pyproject_reading import PYPROJECT
 
 
 if TYPE_CHECKING:
-    from changelog.domain_model import PresenterInterface
-    from changelog.domain_model import RepositoryInterface
+    from .domain_model import PresenterInterface
+    from .domain_model import RepositoryInterface
 
 
-def validate_template(ctx: Any, param: Any, value: str | None) -> str | None:  # noqa: ARG001
+def validate_template(ctx: Any, param: Any, value: str | None) -> str | None:
     # Check if an embedded template is passed in parameter or a jinja2 file
     if value is None or (value in default_template or value.endswith(".jinja2")):
         return value
@@ -41,7 +42,10 @@ def validate_template(ctx: Any, param: Any, value: str | None) -> str | None:  #
 
 
 def generate_changelog(
-    repository: RepositoryInterface, presenter: PresenterInterface, *args: Any, **kwargs: Any
+    repository: "RepositoryInterface",
+    presenter: "PresenterInterface",
+    *args: Any,
+    **kwargs: Any,
 ) -> str:
     """Use-case function coordinates repository and interface"""
     changelog = repository.generate_changelog(*args, **kwargs)
@@ -76,18 +80,40 @@ def generate_changelog(
     default=".",
     help="Path to the repository's root directory [Default: .]",
 )
-@click.option("-t", "--title", default=None, type=str, help="The changelog's title [Default: Changelog]")
-@click.option("-d", "--description", default=None, type=str, help="Your project's description")
+@click.option(
+    "-t",
+    "--title",
+    default=None,
+    type=str,
+    help="The changelog's title [Default: Changelog]",
+)
+@click.option(
+    "-d", "--description", default=None, type=str, help="Your project's description"
+)
 @click.option(
     "-o",
     "--output",
-    type=click.Path(exists=True),
+    type=click.Path(),
     default=None,
     help="The place to save the generated changelog [Default: CHANGELOG.md]",
 )
-@click.option("-r", "--remote", type=str, default=None, help="Specify git remote to use for links")
-@click.option("-v", "--latest-version", type=str, default=None, help="use specified version as latest release")
-@click.option("-u", "--unreleased", is_flag=True, default=None, help="Include section for unreleased changes")
+@click.option(
+    "-r", "--remote", type=str, default=None, help="Specify git remote to use for links"
+)
+@click.option(
+    "-v",
+    "--latest-version",
+    type=str,
+    default=None,
+    help="use specified version as latest release",
+)
+@click.option(
+    "-u",
+    "--unreleased",
+    is_flag=True,
+    default=None,
+    help="Include section for unreleased changes",
+)
 @click.option(
     "--template",
     callback=validate_template,
@@ -96,9 +122,17 @@ def generate_changelog(
     help="specify template to use [compact, lastrelease] or a path to a custom template, default: compact",
 )
 @click.option(
-    "--diff-url", type=str, default=None, help="override url for compares, use {current} and {previous} for tags"
+    "--diff-url",
+    type=str,
+    default=None,
+    help="override url for compares, use {current} and {previous} for tags",
 )
-@click.option("--issue-url", type=str, default=None, help="Override url for issues, use {id} for issue id")
+@click.option(
+    "--issue-url",
+    type=str,
+    default=None,
+    help="Override url for issues, use {id} for issue id",
+)
 @click.option(
     "--issue-pattern",
     type=str,
@@ -114,14 +148,29 @@ def generate_changelog(
     " A custom regex containing one group named 'version' can be specified.",
     show_default=True,
 )
-@click.option("--tag-prefix", type=str, default=None, help='prefix used in version tags, default: "" ')
+@click.option(
+    "--tag-prefix",
+    type=str,
+    default=None,
+    help='prefix used in version tags, default: "" ',
+)
 @click.option(
     "--stdout",
     is_flag=True,
     default=None,
 )
-@click.option("--starting-commit", type=str, help="Starting commit to use for changelog generation", default=None)
-@click.option("--stopping-commit", type=str, help="Stopping commit to use for changelog generation", default=None)
+@click.option(
+    "--starting-commit",
+    type=str,
+    help="Starting commit to use for changelog generation",
+    default=None,
+)
+@click.option(
+    "--stopping-commit",
+    type=str,
+    help="Stopping commit to use for changelog generation",
+    default=None,
+)
 @click.option(
     "--debug",
     is_flag=True,
@@ -152,11 +201,13 @@ def changelog(
 ) -> None:
     if debug:
         logging.basicConfig(level=logging.DEBUG)
-        logging.debug("Logging level has been set to DEBUG")
+        logger.debug("Logging level has been set to DEBUG")
 
     # Priority to find configuration file user configuration -> foxy-project.toml -> pyproject.toml
     config_file = (
-        config or _find_file(str(path_repo), name=FOXY_PROJECT_TOML) or _find_file(str(path_repo), name=PYPROJECT)
+        config
+        or _find_file(str(path_repo), name=FOXY_PROJECT_TOML)
+        or _find_file(str(path_repo), name=PYPROJECT)
     )
 
     configuration = (
@@ -218,7 +269,7 @@ def changelog(
     )
 
     if stdout:
-        print(changelog)  # noqa: T201
+        print(changelog)
     else:
         _write_changelog(output=configuration.output, changelog=changelog)
 

@@ -3,13 +3,14 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
 import os
 
+
+logger = logging.getLogger(__name__)
+
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 import click
 
@@ -131,18 +132,20 @@ def version(
     tag_regex: str | None,
     parentdir_prefix_version: str | None,
     fallback_version: str | None,
-    next: bool | None,  # noqa: A002
+    next: bool | None,
     no_print: bool | None,
     no_version_file: bool | None,
     debug: bool | None,
 ) -> None:
     if debug:
         logging.basicConfig(level=logging.DEBUG)
-        logging.debug("Logging level has been set to DEBUG")
+        logger.debug("Logging level has been set to DEBUG")
 
     # Priority to find configuration file user configuration -> foxy-project.toml -> pyproject.toml
     config_file = (
-        config or _find_file(str(path_repo), name=FOXY_PROJECT_TOML) or _find_file(str(path_repo), name=PYPROJECT)
+        config
+        or _find_file(str(path_repo), name=FOXY_PROJECT_TOML)
+        or _find_file(str(path_repo), name=PYPROJECT)
     )
 
     configuration = (
@@ -155,7 +158,9 @@ def version(
         {
             "version_scheme": version_scheme,
             "local_scheme": local_scheme,
-            "version_file": Path(str(version_file)) if version_file is not None else None,
+            "version_file": Path(str(version_file))
+            if version_file is not None
+            else None,
             "version_file_template": version_file_template,
             "relative_to": Path(str(relative_to)) if relative_to is not None else None,
             "tag_regex": tag_regex,

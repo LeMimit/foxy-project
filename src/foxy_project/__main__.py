@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: MIT
 
 
-from __future__ import annotations
-
 import click
 
 from foxy_project._version import __version__

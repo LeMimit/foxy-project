@@ -3,11 +3,9 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 from typing import NamedTuple
 
 from foxy_project.config.setuptools import read_dist_name_from_setup_cfg
@@ -15,8 +13,7 @@ from foxy_project.config.toml import TOML_RESULT
 from foxy_project.config.toml import read_toml_content
 
 
-if TYPE_CHECKING:
-    from pathlib import Path
+logger = logging.getLogger(__name__)
 
 
 _ROOT = "root"
@@ -50,7 +47,11 @@ def read_changelog_config(
 ) -> PyProjectData:
     defn = read_toml_content(path, None if require_section else {})
     try:
-        section = defn.get("tool", {})[tool_name][setion_name] if use_tool_name else defn.get(setion_name, {})
+        section = (
+            defn.get("tool", {})[tool_name][setion_name]
+            if use_tool_name
+            else defn.get(setion_name, {})
+        )
     except LookupError as e:
         error = f"{path} does not contain a tool.{tool_name} section"
         if require_section:
@@ -72,8 +73,10 @@ def get_args_for_pyproject(
     kwargs = kwargs.copy()
     if "relative_to" in section:
         relative = section.pop("relative_to")
-        logging.warning(
-            "%s : at [tool.%s]\n" "ignoring value relative_to=%s" " as its always relative to the config file",
+        logger.warning(
+            "%s : at [tool.%s]\n"
+            "ignoring value relative_to=%s"
+            " as its always relative to the config file",
             pyproject.path,
             pyproject.tool_name,
             relative,
@@ -82,7 +85,7 @@ def get_args_for_pyproject(
         if dist_name is None:
             dist_name = section.pop("dist_name")
         else:
-            assert dist_name == section["dist_name"]  # noqa: S101
+            assert dist_name == section["dist_name"]
             section.pop("dist_name")
     if dist_name is None:
         # minimal pep 621 support for figuring the pretend keys
@@ -94,6 +97,8 @@ def get_args_for_pyproject(
             kwargs.pop(_ROOT, None)
         elif _ROOT in section:
             if section[_ROOT] != kwargs[_ROOT]:
-                logging.warning(f"root {section[_ROOT]} is overridden by the cli arg {kwargs[_ROOT]}")  # noqa: G004
+                logger.warning(
+                    f"root {section[_ROOT]} is overridden by the cli arg {kwargs[_ROOT]}"
+                )
             section.pop(_ROOT, None)
     return {"dist_name": dist_name, **section, **kwargs}

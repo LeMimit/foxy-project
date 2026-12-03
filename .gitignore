@@ -204,3 +204,5 @@ sandbox/
 
 # version management
 _version.py
+
+.pi/

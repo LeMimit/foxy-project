@@ -3,26 +3,27 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
 import re
 
+
+logger = logging.getLogger(__name__)
+
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Callable
 from enum import Enum
 from typing import Any
-from typing import Callable
 
 from foxy_project.changelog import default_issue_pattern
 
 
 # Default aim for Semver tags.
 # Original Semver source: https://semver.org/#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
-semver_nammed_regex = r"(?P<version>((?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*))(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)"  # noqa: E501
-calendar_nammed_regex = r"(?P<version>((?P<major>\d{4})\.(?P<minor>\d{2})\.(?P<patch>[1-9]\d*))(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)"  # noqa: E501
+semver_nammed_regex = r"(?P<version>((?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*))(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)"
+calendar_nammed_regex = r"(?P<version>((?P<major>\d{4})\.(?P<minor>\d{2})\.(?P<patch>[1-9]\d*))(?:-(?P<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<buildmetadata>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)"
 # Regex which allow to not have a patch
-relaxed_semver_regex = r"((?:(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?:[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?))"  # noqa: E501
+relaxed_semver_regex = r"((?:(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?(?:-(?:(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?:[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?))"
 
 
 class ChangeType(Enum):
@@ -53,7 +54,9 @@ class Note:
         footer: str = "",
     ):
         self.sha = sha
-        self.change_type = ChangeType(change_type) if change_type else change_type  # TODO Hmm..
+        self.change_type = (
+            ChangeType(change_type) if change_type else change_type
+        )  # TODO Hmm..
         self.scope = scope
         self.description = description
         self.body = body
@@ -109,7 +112,9 @@ class Release(Note):
         self.tag = tag
         self.date = date
         self._notes: list[Note] = []
-        self._changes_indicators = {type_: False for type_ in ChangeType}
+        self._changes_indicators: dict[ChangeType | str, bool] = {
+            type_: False for type_ in ChangeType
+        }
         self.diff_url: str | None = None
         self.previous_tag: str | None = None
 
@@ -141,7 +146,9 @@ class Release(Note):
                     map_deps[deps_note.scope].previous_version = match.group(1)
                 else:
                     map_deps[deps_note.scope] = DependencyUpdate(
-                        name=deps_note.scope, previous_version=match.group(1), next_version=match.group(2)
+                        name=deps_note.scope,
+                        previous_version=match.group(1),
+                        next_version=match.group(2),
                     )
 
         return list(map_deps.values())
@@ -273,12 +280,12 @@ class Changelog:  # pylint: disable=too-many-instance-attributes
     ):
         self.title = title
         self.description = description
-        logging.debug(default_issue_pattern)
+        logger.debug(default_issue_pattern)
         self.issue_pattern = issue_pattern or default_issue_pattern
-        logging.debug(self.issue_pattern)
+        logger.debug(self.issue_pattern)
         self.issue_url = issue_url or ""
-        logging.debug(issue_url)
-        logging.debug(self.issue_url)
+        logger.debug(issue_url)
+        logger.debug(self.issue_url)
         self.tag_prefix = tag_prefix
         self.tag_pattern = tag_pattern or semver_nammed_regex
         self._releases: list[Release] = []

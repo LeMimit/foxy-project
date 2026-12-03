@@ -39,6 +39,18 @@ It is recommanded to install this tool with [`pipx`](https://github.com/pypa/pip
 pipx install foxy-project
 ```
 
+### For development
+
+Install [`uv`](https://astral.sh/uv/) and use the provided justfile:
+
+```console
+curl -LsSf https://astral.sh/uv/install.sh | sh
+just install    # install all dependencies
+just test       # run tests
+just lint       # run linting
+just type-check # run type checking
+```
+
 ## Changelog generation
 
 Runnning the following command in the working environment will generate the project's changelog according to its commit history.
@@ -128,35 +140,23 @@ Commande line options overrides configurations from `foxy-project.toml` which ov
 
 `pyproject.toml` is supported and is the recommanded way to configure python projects.
 
-### Hatch
+### Python projects (pyproject.toml)
 
-[Hatch](https://github.com/pypa/hatch) is supported out of the box thanks to [hatch-vcs](https://github.com/ofek/hatch-vcs).
-Python projet using other project management tool can use `foxy-project` directly.
+`foxy-project` works with any Python project using `pyproject.toml`. It uses [setuptools_scm](https://github.com/pypa/setuptools_scm) under the hood for version detection.
 
-Ensure `hatch-vcs` and `foxy-project` are defined within the `build-system.requires` field in your `pyproject.toml` file.
-All other options supported by `hatch-vcs` can be used. More information can be found in their documentation.
-
-Usure to run `hatch version` instead of `foxy-project version` to avoid conflicts.
-
-Only the version management is integrated into Hatch which will generate the good version at build time.
-
-Changelog generation can be configured into a `tool.foxy-project.changelog` section.
-If no title and description are provided for the changelog the one from `project` configuration are taken.
+Changelog generation can be configured in a `tool.foxy-project.changelog` section:
 
 ```toml
-[build-system]
-requires = ["hatchling", "hatch-vcs", "foxy-project"]
-build-backend = "hatchling.build"
-
-[tool.hatch.version]
-source = "vcs"
-
-[tool.hatch.version.raw-options]
-version_scheme = "semver-conventional-commit-foxy"
-local_scheme = "no-local-version"
-
 [tool.foxy-project.changelog]
 tag_pattern = "semver"
+```
+
+Version management can be configured in a `tool.foxy-project.version` section:
+
+```toml
+[tool.foxy-project.version]
+version_scheme = "semver-conventional-commit-foxy"
+local_scheme = "no-local-version"
 ```
 
 ### Other projects

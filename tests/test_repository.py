@@ -11,17 +11,31 @@ from unittest.mock import patch
 
 import pytest
 
-from foxy_project.changelog.repository import GitRepository
 from git import Repo
 from git.objects import Commit
 
+from foxy_project.changelog.repository import GitRepository
+
 
 @patch("foxy_project.changelog.repository.Repo", autospec=True)
-@patch.object(GitRepository, "_extract_release_args", return_value=("title", "date", "sha"))
-@patch.object(GitRepository, "_extract_note_args", return_value=("sha", "change_type", "description"))
-@patch.object(GitRepository, "_get_git_url", return_value="git@github.com:Michael-F-Bryan/auto-changelog.git")
+@patch.object(
+    GitRepository, "_extract_release_args", return_value=("title", "date", "sha")
+)
+@patch.object(
+    GitRepository,
+    "_extract_note_args",
+    return_value=("sha", "change_type", "description"),
+)
+@patch.object(
+    GitRepository,
+    "_get_git_url",
+    return_value="git@github.com:Michael-F-Bryan/auto-changelog.git",
+)
 def test_include_unreleased(mock_ggu, mock_ena, mock_era, mock_repo):
-    mock_repo.return_value.iter_commits.return_value = [MagicMock(spec=Commit), MagicMock(spec=Commit)]
+    mock_repo.return_value.iter_commits.return_value = [
+        MagicMock(spec=Commit),
+        MagicMock(spec=Commit),
+    ]
 
     repository = GitRepository(".", skip_unreleased=False)
     changelog = repository.generate_changelog()
@@ -30,11 +44,24 @@ def test_include_unreleased(mock_ggu, mock_ena, mock_era, mock_repo):
 
 
 @patch("foxy_project.changelog.repository.Repo", autospec=True)
-@patch.object(GitRepository, "_extract_release_args", return_value=("title", "date", "sha"))
-@patch.object(GitRepository, "_extract_note_args", return_value=("sha", "change_type", "description"))
-@patch.object(GitRepository, "_get_git_url", return_value="git@github.com:Michael-F-Bryan/auto-changelog.git")
+@patch.object(
+    GitRepository, "_extract_release_args", return_value=("title", "date", "sha")
+)
+@patch.object(
+    GitRepository,
+    "_extract_note_args",
+    return_value=("sha", "change_type", "description"),
+)
+@patch.object(
+    GitRepository,
+    "_get_git_url",
+    return_value="git@github.com:Michael-F-Bryan/auto-changelog.git",
+)
 def test_latest_version(mock_ggu, mock_ena, mock_era, mock_repo):
-    mock_repo.return_value.iter_commits.return_value = [MagicMock(spec=Commit), MagicMock(spec=Commit)]
+    mock_repo.return_value.iter_commits.return_value = [
+        MagicMock(spec=Commit),
+        MagicMock(spec=Commit),
+    ]
 
     repository = GitRepository(".", latest_version="v1.2.3")
     changelog = repository.generate_changelog()
@@ -65,7 +92,9 @@ def test_index_init():
     assert index == {commit1: [tagref1], commit2: [tagref2, tagref3]}
 
 
-@pytest.mark.parametrize("tags", [["1.0.0", "1.0.0-beta", "v2.0.0", "v3.0.0", "4.0", "5", "v6"]])
+@pytest.mark.parametrize(
+    "tags", [["1.0.0", "1.0.0-beta", "v2.0.0", "v3.0.0", "4.0", "5", "v6"]]
+)
 @pytest.mark.parametrize(
     "tag_prefix, tag_pattern, expected_tags",
     [
@@ -105,22 +134,36 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
         ("feat: description", ("feat", "", "description", "", "")),
         ("feat(scope): description", ("feat", "scope", "description", "", "")),
         ("feat: description\n\nbody", ("feat", "", "description", "body", "")),
-        ("feat: description\n\nbody\nbody2", ("feat", "", "description", "body\nbody2", "")),
+        (
+            "feat: description\n\nbody\nbody2",
+            ("feat", "", "description", "body\nbody2", ""),
+        ),
         ("feat: description\n\n", ("feat", "", "description", "", "")),
-        ("feat: description\n\nbody\nbody2\nbody3", ("feat", "", "description", "body\nbody2\nbody3", "")),
-        ("feat: description\n\nparagraph1\n\nparagraph2", ("feat", "", "description", "paragraph1\n\nparagraph2", "")),
+        (
+            "feat: description\n\nbody\nbody2\nbody3",
+            ("feat", "", "description", "body\nbody2\nbody3", ""),
+        ),
+        (
+            "feat: description\n\nparagraph1\n\nparagraph2",
+            ("feat", "", "description", "paragraph1\n\nparagraph2", ""),
+        ),
         (
             "feat: description\n\nbody\n\nFooter: footer text",
             ("feat", "", "description", "body", "Footer: footer text"),
         ),
-        ("feat: description\n\nbody\n\nCloses #11", ("feat", "", "description", "body", "Closes #11")),
+        (
+            "feat: description\n\nbody\n\nCloses #11",
+            ("feat", "", "description", "body", "Closes #11"),
+        ),
         (
             "feat: description\n\nbody\n\nFooter #1\nFooter: second",
             ("feat", "", "description", "body", "Footer #1\nFooter: second"),
         ),
         (
-            "feat: description\n\nbody1\nbody2\n\nbodypara2\n\nFooter #1\n"
-            "Footer: second but this a rather long footer\nspanning accross two lines\nFooter: third",
+            (
+                "feat: description\n\nbody1\nbody2\n\nbodypara2\n\nFooter #1\n"
+                "Footer: second but this a rather long footer\nspanning accross two lines\nFooter: third"
+            ),
             (
                 "feat",
                 "",
@@ -133,15 +176,23 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
             "feat: description\n\nFooter: footer text",
             ("feat", "", "description", "", "Footer: footer text"),
         ),
-        ("feat: description\n\nCloses #11", ("feat", "", "description", "", "Closes #11")),
+        (
+            "feat: description\n\nCloses #11",
+            ("feat", "", "description", "", "Closes #11"),
+        ),
         (
             "feat: description\n\nFooter #1\nFooter: second",
             ("feat", "", "description", "", "Footer #1\nFooter: second"),
         ),
-        ("feat(scope): description\n\nbody\n\nFooter #1", ("feat", "scope", "description", "body", "Footer #1")),
         (
-            "fix: correct minor typos in code\n\nsee the issue for details\n\non typos fixed.\n\n"
-            "Reviewed-by: Z\nRefs #133",
+            "feat(scope): description\n\nbody\n\nFooter #1",
+            ("feat", "scope", "description", "body", "Footer #1"),
+        ),
+        (
+            (
+                "fix: correct minor typos in code\n\nsee the issue for details\n\non typos fixed.\n\n"
+                "Reviewed-by: Z\nRefs #133"
+            ),
             (
                 "fix",
                 "",
@@ -150,8 +201,14 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
                 "Reviewed-by: Z\nRefs #133",
             ),
         ),
-        ("feat!: description\n\nbody\n\nFooter #1", ("feat", "", "description", "body", "Footer #1")),
-        ("feat(scope)!: description\n\nbody\n\nFooter #1", ("feat", "scope", "description", "body", "Footer #1")),
+        (
+            "feat!: description\n\nbody\n\nFooter #1",
+            ("feat", "", "description", "body", "Footer #1"),
+        ),
+        (
+            "feat(scope)!: description\n\nbody\n\nFooter #1",
+            ("feat", "scope", "description", "body", "Footer #1"),
+        ),
         (
             "feat: description\n\nbody\n\nBREAKING-CHANGE: details",
             ("feat", "", "description", "body", "BREAKING-CHANGE: details"),
@@ -160,8 +217,14 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
             "feat: description\n\nbody\n\nBREAKING CHANGE: details",
             ("feat", "", "description", "body", "BREAKING CHANGE: details"),
         ),
-        ("feat: description\n\nBREAKING-CHANGE: details", ("feat", "", "description", "", "BREAKING-CHANGE: details")),
-        ("feat: description\n\nBREAKING CHANGE: details", ("feat", "", "description", "", "BREAKING CHANGE: details")),
+        (
+            "feat: description\n\nBREAKING-CHANGE: details",
+            ("feat", "", "description", "", "BREAKING-CHANGE: details"),
+        ),
+        (
+            "feat: description\n\nBREAKING CHANGE: details",
+            ("feat", "", "description", "", "BREAKING CHANGE: details"),
+        ),
     ],
 )
 def test_parse_conventional_commit_with_empty_message(message, expected):
@@ -182,7 +245,11 @@ def test_get_remote_url(mock_ggu, mock_repo):
 
 
 @patch("foxy_project.changelog.repository.Repo", autospec=True)
-@patch.object(GitRepository, "_remote_url", return_value="https://github.com/Michael-F-Bryan/auto-changelog")
+@patch.object(
+    GitRepository,
+    "_remote_url",
+    return_value="https://github.com/Michael-F-Bryan/auto-changelog",
+)
 def test_issue_from_git_remote_url(mock_ru, mock_repo):
     remote_url = GitRepository(".")._issue_from_git_remote_url(remote="origin")  # pylint: disable=protected-access
     expected = "https://github.com/Michael-F-Bryan/auto-changelog/issues/{id}"
@@ -192,10 +259,22 @@ def test_issue_from_git_remote_url(mock_ru, mock_repo):
 @pytest.mark.parametrize(
     "input, expected",
     [
-        ("git@github.com:Michael-F-Bryan/auto-changelog.git", "https://github.com/Michael-F-Bryan/auto-changelog"),
-        ("https://github.com/Michael-F-Bryan/auto-changelog.git", "https://github.com/Michael-F-Bryan/auto-changelog"),
-        ("git@gitlab.com:Michael-F-Bryan/auto-changelog.git", "https://gitlab.com/Michael-F-Bryan/auto-changelog"),
-        ("https://gitlab.com/Michael-F-Bryan/auto-changelog.git", "https://gitlab.com/Michael-F-Bryan/auto-changelog"),
+        (
+            "git@github.com:Michael-F-Bryan/auto-changelog.git",
+            "https://github.com/Michael-F-Bryan/auto-changelog",
+        ),
+        (
+            "https://github.com/Michael-F-Bryan/auto-changelog.git",
+            "https://github.com/Michael-F-Bryan/auto-changelog",
+        ),
+        (
+            "git@gitlab.com:Michael-F-Bryan/auto-changelog.git",
+            "https://gitlab.com/Michael-F-Bryan/auto-changelog",
+        ),
+        (
+            "https://gitlab.com/Michael-F-Bryan/auto-changelog.git",
+            "https://gitlab.com/Michael-F-Bryan/auto-changelog",
+        ),
         (
             "https://username:0123456789abcdef0123456789abcdef01234567@github.com/Michael-F-Bryan/auto-changelog.git",
             "https://github.com/Michael-F-Bryan/auto-changelog",

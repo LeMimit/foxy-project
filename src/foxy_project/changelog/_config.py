@@ -3,8 +3,6 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,7 +44,7 @@ class Configuration:
         *,
         _require_section: bool = False,
         **kwargs: Any,
-    ) -> Configuration:
+    ) -> "Configuration":
         """
         Read Configuration from file.
         Raises exceptions when file is not found or toml is not installed or the file has invalid format.
@@ -54,7 +52,10 @@ class Configuration:
 
         use_tool_name = PYPROJECT in name
         pyproject_data = read_changelog_config(
-            setion_name="changelog", path=Path(name), use_tool_name=use_tool_name, require_section=_require_section
+            setion_name="changelog",
+            path=Path(name),
+            use_tool_name=use_tool_name,
+            require_section=_require_section,
         )
         args = get_args_for_pyproject(pyproject_data, dist_name, kwargs)
         # Take configuration from project as default configuration
@@ -66,13 +67,13 @@ class Configuration:
         return cls.from_data(data=args)
 
     @classmethod
-    def from_data(cls, data: dict[str, Any]) -> Configuration:
+    def from_data(cls, data: dict[str, Any]) -> "Configuration":
         """
         Given configuration data create a config instance.
         """
         return cls(**data)
 
-    def copy(self, new: dict[str, Any]) -> Configuration:
+    def copy(self, new: dict[str, Any]) -> "Configuration":
         """
         Returns a copy of the current configuration updated with the no None fields of the given configuration.
         """
