@@ -1,3 +1,5 @@
+target-version = "py314"
+
 # https://github.com/astral-sh/ruff/issues/8627
 exclude = [".git", ".mypy_cache", ".ruff_cache", ".direnv", "dist"]
 
@@ -6,10 +8,11 @@ preview = false
 
 [lint]
 preview = false
-extend-select = ["I"]
+extend-select = ["I", "I002"]
 
 [lint.isort]
 lines-between-types = 1
 lines-after-imports = 2
 combine-as-imports = true
 force-single-line = true
+required-imports = ["from __future__ import annotations"]

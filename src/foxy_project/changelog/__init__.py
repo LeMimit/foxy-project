@@ -4,6 +4,9 @@
 # SPDX-License-Identifier: MIT
 
 
+from __future__ import annotations
+
+
 github_issue_pattern = r"(#([\w-]+))"
 github_issue_url = "{base_url}/issues/{{id}}"
 github_diff_url = "{base_url}/compare/{{previous}}...{{current}}"

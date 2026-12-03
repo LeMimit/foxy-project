@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import re
 
 from collections.abc import Callable
@@ -11,8 +13,6 @@ from pathlib import Path
 from re import Pattern
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import TypeAlias
-from typing import Union
 
 from foxy_project.config.pyproject_reading import PYPROJECT
 from foxy_project.config.pyproject_reading import get_args_for_pyproject
@@ -25,9 +25,9 @@ if TYPE_CHECKING:
     import setuptools_scm
 
 
-VERSION_SCHEME: TypeAlias = str | Callable[["setuptools_scm.version.ScmVersion"], str]
-SCMVERSION: TypeAlias = "setuptools_scm.version.ScmVersion"
-PathT: TypeAlias = Union["os.PathLike[str]", str]
+type VERSION_SCHEME = str | Callable[["setuptools_scm.version.ScmVersion"], str]
+type SCMVERSION = "setuptools_scm.version.ScmVersion"
+type PathT = "os.PathLike[str]" | str
 
 DEFAULT_VERSION_SCHEME = "pep440-conventional-commit-foxy"
 DEFAULT_LOCAL_SCHEME = "node-and-date"
@@ -63,7 +63,7 @@ class Configuration:
         *,
         _require_section: bool = False,
         **kwargs: Any,
-    ) -> "Configuration":
+    ) -> Configuration:
         """
         Read Configuration from file.
         Raises exceptions when file is not found or toml is not installed or the file has invalid format.
@@ -81,13 +81,13 @@ class Configuration:
         return cls.from_data(relative_to=relative_to, data=args)
 
     @classmethod
-    def from_data(cls, relative_to: str, data: dict[str, Any]) -> "Configuration":
+    def from_data(cls, relative_to: str, data: dict[str, Any]) -> Configuration:
         """
         Given configuration data create a config instance.
         """
         return cls(relative_to=relative_to, **data)
 
-    def copy(self, new: dict[str, Any]) -> "Configuration":
+    def copy(self, new: dict[str, Any]) -> Configuration:
         """
         Returns a copy of the current configuration updated with the no None fields of the given configuration.
         """

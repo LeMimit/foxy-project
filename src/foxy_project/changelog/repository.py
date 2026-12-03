@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import logging
 import re
 
@@ -226,7 +228,7 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
     @staticmethod
     def _init_commit_tags_index(
         repo: Repo, tag_prefix: str, tag_pattern: str | None = "semver"
-    ) -> dict["Commit", list[TagReference]]:
+    ) -> dict[Commit, list[TagReference]]:
         """Create reverse index"""
         if tag_pattern is None:
             tag_pattern = TagPattern.SEMVER
