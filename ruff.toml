@@ -1,3 +1,5 @@
+target-version = "py314"
+
 # https://github.com/astral-sh/ruff/issues/8627
 exclude = [".git", ".mypy_cache", ".ruff_cache", ".direnv", "dist"]
 

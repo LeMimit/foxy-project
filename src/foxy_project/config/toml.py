@@ -12,13 +12,12 @@ from collections.abc import Callable
 from pathlib import Path
 from tomllib import loads as load_toml
 from typing import Any
-from typing import TypeAlias
 from typing import TypedDict
 from typing import cast
 
 
-TOML_RESULT: TypeAlias = dict[str, Any]
-TOML_LOADER: TypeAlias = Callable[[str], TOML_RESULT]
+type TOML_RESULT = dict[str, Any]
+type TOML_LOADER = Callable[[str], TOML_RESULT]
 
 
 def read_toml_content(path: Path, default: TOML_RESULT | None = None) -> TOML_RESULT:

@@ -44,7 +44,7 @@ class Configuration:
         *,
         _require_section: bool = False,
         **kwargs: Any,
-    ) -> "Configuration":
+    ) -> Configuration:
         """
         Read Configuration from file.
         Raises exceptions when file is not found or toml is not installed or the file has invalid format.
@@ -67,13 +67,13 @@ class Configuration:
         return cls.from_data(data=args)
 
     @classmethod
-    def from_data(cls, data: dict[str, Any]) -> "Configuration":
+    def from_data(cls, data: dict[str, Any]) -> Configuration:
         """
         Given configuration data create a config instance.
         """
         return cls(**data)
 
-    def copy(self, new: dict[str, Any]) -> "Configuration":
+    def copy(self, new: dict[str, Any]) -> Configuration:
         """
         Returns a copy of the current configuration updated with the no None fields of the given configuration.
         """

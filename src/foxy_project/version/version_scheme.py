@@ -34,7 +34,7 @@ CALENDAR_DECEMBER_MONTH = 12
 # Calendar versionning - https://calver.org/
 
 
-def calendar_conventional_commit_foxy(version: "ScmVersion") -> str:
+def calendar_conventional_commit_foxy(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=calendar_nammed_regex,
@@ -43,7 +43,7 @@ def calendar_conventional_commit_foxy(version: "ScmVersion") -> str:
     )
 
 
-def calendar_conventional_commit_foxy_next(version: "ScmVersion") -> str:
+def calendar_conventional_commit_foxy_next(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=calendar_nammed_regex,
@@ -55,7 +55,7 @@ def calendar_conventional_commit_foxy_next(version: "ScmVersion") -> str:
 # Semver versionning - https://semver.org/lang/fr/
 
 
-def semver_conventional_commit_foxy(version: "ScmVersion") -> str:
+def semver_conventional_commit_foxy(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=semver_nammed_regex,
@@ -64,7 +64,7 @@ def semver_conventional_commit_foxy(version: "ScmVersion") -> str:
     )
 
 
-def semver_conventional_commit_next_foxy(version: "ScmVersion") -> str:
+def semver_conventional_commit_next_foxy(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=semver_nammed_regex,
@@ -76,7 +76,7 @@ def semver_conventional_commit_next_foxy(version: "ScmVersion") -> str:
 # PEP440 versionning - https://peps.python.org/pep-0440/
 
 
-def pep440_conventional_commit_foxy(version: "ScmVersion") -> str:
+def pep440_conventional_commit_foxy(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=semver_nammed_regex,
@@ -85,7 +85,7 @@ def pep440_conventional_commit_foxy(version: "ScmVersion") -> str:
     )
 
 
-def pep440_conventional_commit_next_foxy(version: "ScmVersion") -> str:
+def pep440_conventional_commit_next_foxy(version: ScmVersion) -> str:
     return _conventional_commit_foxy(
         version,
         tag_pattern=semver_nammed_regex,
@@ -94,10 +94,10 @@ def pep440_conventional_commit_next_foxy(version: "ScmVersion") -> str:
     )
 
 
-def _conventional_commit_foxy(
-    version: "ScmVersion",
+def _conventional_commit_foxy[**P](
+    version: ScmVersion,
     tag_pattern: str,
-    guess_next: "Callable[Concatenate[ScmVersion, _P], str]",
+    guess_next: Callable[Concatenate[ScmVersion, _P], str],
     fmt: str,
 ) -> str:
     if version.exact:
@@ -119,7 +119,7 @@ def _conventional_commit_foxy(
 
 
 def guess_next_simple_calendar(
-    version: "ScmVersion", *, retain: int, increment: bool = True
+    version: ScmVersion, *, retain: int, increment: bool = True
 ) -> str:
     try:
         parts = [int(i) for i in str(version.tag).split(".")[:retain]]
@@ -140,7 +140,7 @@ def guess_next_simple_calendar(
 
 
 def guess_next_simple_semver(
-    version: "ScmVersion", *, retain: int, increment: bool = True
+    version: ScmVersion, *, retain: int, increment: bool = True
 ) -> str:
     try:
         parts = [int(i) for i in str(version.tag).split(".")[:retain]]

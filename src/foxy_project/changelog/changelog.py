@@ -42,8 +42,8 @@ def validate_template(ctx: Any, param: Any, value: str | None) -> str | None:
 
 
 def generate_changelog(
-    repository: "RepositoryInterface",
-    presenter: "PresenterInterface",
+    repository: RepositoryInterface,
+    presenter: PresenterInterface,
     *args: Any,
     **kwargs: Any,
 ) -> str:
