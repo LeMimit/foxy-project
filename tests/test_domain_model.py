@@ -17,7 +17,7 @@ def test_empty_changelog():
     changelog = Changelog()
     assert changelog.title == "Changelog"
     assert changelog.description == ""
-    assert changelog.releases == tuple()
+    assert changelog.releases == ()
 
 
 def test_changelog_add_note_without_release():
@@ -48,7 +48,9 @@ def test_changelog_add_note():
 def test_changelog_sorted_releases():
     changelog = Changelog()
     changelog.add_release(title="1.2.3", tag="1.2.3", date=date.today(), sha="123")
-    changelog.add_release(title="1.1.1", tag="1.1.1", date=date.today() - timedelta(days=1), sha="456")
+    changelog.add_release(
+        title="1.1.1", tag="1.1.1", date=date.today() - timedelta(days=1), sha="456"
+    )
     releases = changelog.releases
 
     assert len(releases) == 2

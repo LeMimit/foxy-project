@@ -3,17 +3,19 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
 import re
+
+from configparser import NoSectionError
+
+
+logger = logging.getLogger(__name__)
 
 from datetime import date
 from enum import StrEnum
 from hashlib import sha256
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import Optional
 
 from git import Repo
 from git import TagReference
@@ -47,7 +49,9 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
         self.repository = Repo(repository_path)
         self.tag_prefix = tag_prefix
         self.tag_pattern = tag_pattern
-        self.commit_tags_index = self._init_commit_tags_index(self.repository, self.tag_prefix, self.tag_pattern)
+        self.commit_tags_index = self._init_commit_tags_index(
+            self.repository, self.tag_prefix, self.tag_pattern
+        )
         # in case of defined latest version, unreleased is used as latest release
         self._skip_unreleased = skip_unreleased and not bool(latest_version)
         self._latest_version = latest_version or None
@@ -66,7 +70,14 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
         locallogger = logging.getLogger("repository.generate_changelog")
         issue_url = issue_url or self._issue_from_git_remote_url(remote)
         diff_url = diff_url or self._diff_from_git_remote_url(remote)
-        changelog = Changelog(title, description, issue_pattern, issue_url, self.tag_prefix, self.tag_pattern)
+        changelog = Changelog(
+            title,
+            description,
+            issue_pattern,
+            issue_url,
+            self.tag_prefix,
+            self.tag_pattern,
+        )
         if self._repository_is_empty():
             locallogger.info("Repository is empty.")
             return changelog
@@ -96,16 +107,29 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
                     changelog.add_release("Unreleased", sha, date.today(), sha256())
                 else:
                     locallogger.debug("Adding release '%s'", self._latest_version)
-                    changelog.add_release(self._latest_version, self._latest_version, date.today(), sha256())
+                    changelog.add_release(
+                        self._latest_version,
+                        self._latest_version,
+                        date.today(),
+                        sha256(),
+                    )
             first_commit = False
 
             if commit in self.commit_tags_index:
-                release_attributes = self._extract_release_args(commit, self.commit_tags_index[commit])
-                locallogger.debug("Adding release '%s' with attributes %s", release_attributes[0], release_attributes)
+                release_attributes = self._extract_release_args(
+                    commit, self.commit_tags_index[commit]
+                )
+                locallogger.debug(
+                    "Adding release '%s' with attributes %s",
+                    release_attributes[0],
+                    release_attributes,
+                )
                 changelog.add_release(*release_attributes)
 
             note_attributes = self._extract_note_args(commit)
-            locallogger.debug("Adding commit %s with attributes %s", sha, note_attributes)
+            locallogger.debug(
+                "Adding commit %s with attributes %s", sha, note_attributes
+            )
             changelog.add_note(*note_attributes)
 
         # create the compare url for each release
@@ -113,7 +137,9 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
         # we are using len(changelog.releases) - 1 because there is not compare url for the oldest version
         if diff_url is not None:  # if links are off
             for release_index in reversed(range(len(changelog.releases) - 1)):
-                releases[release_index].set_compare_url(diff_url, releases[release_index + 1].title)
+                releases[release_index].set_compare_url(
+                    diff_url, releases[release_index + 1].title
+                )
 
         # Close the link to the repository
         # If we are not closing it, some references are not cleaned on windows
@@ -121,13 +147,13 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
 
         return changelog
 
-    def _issue_from_git_remote_url(self, remote: str) -> Optional[str]:
+    def _issue_from_git_remote_url(self, remote: str) -> str | None:
         """Creates issue url with {id} format key"""
         try:
             url = self._remote_url(remote)
             return default_issue_url.format(base_url=url)
         except ValueError as e:
-            logging.error("%s. Turning off issue links.", e)
+            logger.error("%s. Turning off issue links.", e)
             return None
 
     def _diff_from_git_remote_url(self, remote: str):
@@ -135,7 +161,7 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
             url = self._remote_url(remote)
             return default_diff_url.format(base_url=url)
         except ValueError as e:
-            logging.error("%s. Turning off compare url links.", e)
+            logger.error("%s. Turning off compare url links.", e)
             return None
 
     def _remote_url(self, remote: str) -> str:
@@ -148,11 +174,20 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
     def _sanitize_remote_url(remote: str) -> str:
         # 'git@github.com:Michael-F-Bryan/auto-changelog.git' -> 'https://github.com/Michael-F-Bryan/auto-changelog'
         # 'https://github.com/Michael-F-Bryan/auto-changelog.git' -> 'https://github.com/Michael-F-Bryan/auto-changelog'
-        return re.sub(r"^(https|git|ssh)(:\/\/|@)(.*@)?([^\/:]+)[\/:]([^\/:]+)\/(.+).git$", r"https://\4/\5/\6", remote)
+        return re.sub(
+            r"^(https|git|ssh)(:\/\/|@)(.*@)?([^\/:]+)[\/:]([^\/:]+)\/(.+).git$",
+            r"https://\4/\5/\6",
+            remote,
+        )
 
     # This part is hard to mock, separate method is nice approach how to overcome this problem
     def _get_git_url(self, remote: str) -> str:
-        remote_config = self.repository.remote(name=remote).config_reader
+        try:
+            remote_config = self.repository.remote(name=remote).config_reader
+        except (AttributeError, ValueError, TypeError, NoSectionError) as e:
+            # Remote doesn't exist or other error
+            logger.debug("Remote '%s' not found: %s", remote, e)
+            return ""
         # remote url can be in one of this three options
         # Test is the option exits before access it, otherwise the program crashes
         if remote_config.has_option("url"):
@@ -178,7 +213,11 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
                 # second rev would be included.
                 starting_commit = f"{starting_commit}~1"
 
-        iter_rev = f"{stopping_commit}...{starting_commit}" if starting_commit else stopping_commit
+        iter_rev = (
+            f"{stopping_commit}...{starting_commit}"
+            if starting_commit
+            else stopping_commit
+        )
         return iter_rev
 
     def _repository_is_empty(self):
@@ -186,9 +225,11 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
 
     @staticmethod
     def _init_commit_tags_index(
-        repo: Repo, tag_prefix: str, tag_pattern: str = "semver"
-    ) -> dict[Commit, list[TagReference]]:
+        repo: Repo, tag_prefix: str, tag_pattern: str | None = "semver"
+    ) -> dict["Commit", list[TagReference]]:
         """Create reverse index"""
+        if tag_pattern is None:
+            tag_pattern = TagPattern.SEMVER
         reverse_tag_index: dict[Commit, list[TagReference]] = {}
         for tagref in repo.tags:
             tag_name = tagref.name
@@ -200,11 +241,17 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
             if tag_name.startswith(tag_prefix):
                 tag_name = tag_name.replace(tag_prefix, "")
 
-                if (tag_pattern == TagPattern.SEMVER and re.fullmatch(semver_nammed_regex, tag_name)) or (  # noqa: SIM114
-                    tag_pattern == TagPattern.CALENDAR and re.fullmatch(calendar_nammed_regex, tag_name)
+                if (
+                    (
+                        tag_pattern == TagPattern.SEMVER
+                        and re.fullmatch(semver_nammed_regex, tag_name)
+                    )
+                    or (
+                        tag_pattern == TagPattern.CALENDAR
+                        and re.fullmatch(calendar_nammed_regex, tag_name)
+                    )
+                    or re.fullmatch(tag_pattern, tag_name)
                 ):
-                    consider_tag = True
-                elif re.fullmatch(tag_pattern, tag_name):
                     consider_tag = True
             # good format of the tag => consider it
             if consider_tag:
@@ -216,7 +263,7 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
     @staticmethod
     def _extract_release_args(commit, tags) -> tuple[str, str, Any, Any]:
         """Extracts arguments for release"""
-        title = ", ".join(map(lambda tag: f"{tag.name}", tags))
+        title = ", ".join(f"{tag.name}" for tag in tags)
         date_ = commit.authored_datetime.date()
         sha = commit.hexsha
 
@@ -229,23 +276,32 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
         """Extracts arguments for release Note from commit"""
         sha = commit.hexsha
         message = commit.message
-        type_, scope, description, body, footer = GitRepository._parse_conventional_commit(message)
+        type_, scope, description, body, footer = (
+            GitRepository._parse_conventional_commit(message)
+        )
         return sha, type_, description, scope, body, footer
 
     @staticmethod
     def _parse_conventional_commit(message: str) -> tuple[str, str, str, str, str]:
         type_ = scope = description = body_footer = body = footer = ""
         # TODO this is less restrictive version of re. I have somewhere more restrictive one, maybe as option?
-        match = re.match(r"^(\w+)(\([\w\-.]+\))?!?: (.*)(\n\n[\w\W]*)?$", message.strip())
+        match = re.match(
+            r"^(\w+)(\([\w\-.]+\))?!?: (.*)(\n\n[\w\W]*)?$", message.strip()
+        )
         if match:
             type_, scope, description, body_footer = match.groups(default="")
         else:
             locallogger = logging.getLogger("repository._parse_conventional_commit")
-            locallogger.debug("Commit message did not match expected pattern: %s", message)
+            locallogger.debug(
+                "Commit message did not match expected pattern: %s", message
+            )
         if scope:
             scope = scope[1:-1]
         if body_footer:
-            bf_match = re.match(r"^(\n\n[\w\W]+?)?(\n\n([a-zA-Z-]+|BREAKING[- ]CHANGE)(: | #)[\w\W]+)$", body_footer)
+            bf_match = re.match(
+                r"^(\n\n[\w\W]+?)?(\n\n([a-zA-Z-]+|BREAKING[- ]CHANGE)(: | #)[\w\W]+)$",
+                body_footer,
+            )
             if bf_match:
                 result = bf_match.groups(default="")
                 body = result[0][2:]

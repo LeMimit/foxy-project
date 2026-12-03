@@ -1,13 +1,19 @@
 [build-system]
-requires = ["hatchling", "hatch-requirements-txt", "hatch-vcs", "foxy-project"]
+requires = ["hatchling", "hatch-vcs", "setuptools_scm"]
 build-backend = "hatchling.build"
 
 [project]
 name = "foxy-project"
 description = "A tool which generates a changelog and manage version for any git repository using conventional commits specification"
-dynamic = ["version", "dependencies"]
+dynamic = ["version"]
+dependencies = [
+    "click==8.1.7",
+    "gitpython==3.1.14",
+    "jinja2==3.1.2",
+    "setuptools-scm==8.0.4",
+]
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 license = "MIT"
 keywords = ['git', 'changelog']
 authors = [
@@ -24,9 +30,6 @@ classifiers = [
     'Topic :: Software Development :: Documentation',
     'License :: OSI Approved :: MIT License',
     "Programming Language :: Python",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: Implementation :: CPython",
@@ -49,7 +52,6 @@ foxy-project = "foxy_project.__main__:cli"
 source = "vcs"
 
 [tool.hatch.version.raw-options]
-version_scheme = "semver-conventional-commit-foxy"
 local_scheme = "no-local-version"
 
 [tool.foxy-project.changelog]
@@ -62,36 +64,24 @@ version-file = "src/foxy_project/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/foxy_project"]
 
-[tool.hatch.metadata.hooks.requirements_txt]
-files = ["deps/requirements.txt"]
+[project.optional-dependencies]
+test = [
+    "pytest>=7.2.2",
+    "pytest-randomly>=3.12.0",
+]
+lint = [
+    "ruff>=0.1.11",
+    "ty>=1.0.0",
+]
+tools = [
+    "pre-commit>=3.2.2",
+]
 
-[tool.ruff]
-extend = "ruff_defaults.toml"
+[tool.ty]
+[tool.ty.environment]
+python-version = "3.11"
 
-[tool.mypy]
-check_untyped_defs = true
-disallow_any_generics = true
-disallow_incomplete_defs = true
-disallow_untyped_defs = true
-implicit_optional = true
-show_column_numbers = true
-ignore_missing_imports = true
-
-# mypy per-module options:
-
-[[tool.mypy.overrides]]
-module = "tests.*"
-disallow_untyped_defs = false
-
-[tool.coverage.run]
-source_pkgs = ["foxy_project", "tests"]
-branch = true
-parallel = true
-omit = ["src/foxy_project/__about__.py"]
-
-[tool.coverage.paths]
-test = ["src/foxy_project", "*/foxy_project/src/foxy_project"]
-tests = ["tests", "*/foxy_project/tests"]
-
-[tool.coverage.report]
-exclude_lines = ["no cov", "if __name__ == .__main__.:", "if TYPE_CHECKING:"]
+[dependency-groups]
+dev = [
+    "ty>=1.0.0",
+]

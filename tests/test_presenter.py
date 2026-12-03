@@ -52,16 +52,20 @@ def test_markdown_presenter_changelog_with_features(changelog, markdown_presente
     changelog.add_note("", "feat", "description", scope="scope")
     description = f"{changelog.description}\n\n" if changelog.description else ""
     assert_markdown = (
-        f"# {changelog.title}\n\n{description}## Unreleased (2020-01-01)\n\n#### New Features\n\n* "
-        f"description\n* (scope): description\n"
+        f"# {changelog.title}\n\n{description}## Unreleased\n\n> `2020-01-01`\n\n"
+        f"### New features 🚀\n\n* description\n* **scope**: description\n"
     )
     markdown = markdown_presenter.present(changelog)
     assert assert_markdown == markdown
 
 
-def test_markdown_presenter_custom_template_changelog_with_features(changelog, markdown_presenter):
+def test_markdown_presenter_custom_template_changelog_with_features(
+    changelog, markdown_presenter
+):
     # scope in bold
-    markdown_presenter = MarkdownPresenter("tests/custom_template/custom_template.jinja2")
+    markdown_presenter = MarkdownPresenter(
+        "tests/custom_template/custom_template.jinja2"
+    )
     changelog.add_release("Unreleased", "HEAD", date(2020, 1, 1), None)
     changelog.add_note("", "feat", "description")
     changelog.add_note("", "feat", "description", scope="scope")
@@ -80,8 +84,8 @@ def test_markdown_presenter_changelog_with_fixes(changelog, markdown_presenter):
     changelog.add_note("", "fix", "description", scope="scope")
     description = f"{changelog.description}\n\n" if changelog.description else ""
     assert_markdown = (
-        f"# {changelog.title}\n\n{description}## Unreleased (2020-01-01)\n\n#### Fixes\n\n* "
-        f"description\n* (scope): description\n"
+        f"# {changelog.title}\n\n{description}## Unreleased\n\n> `2020-01-01`\n\n"
+        f"### Fixes 🐞\n\n* description\n* **scope**: description\n"
     )
     markdown = markdown_presenter.present(changelog)
     assert assert_markdown == markdown
@@ -89,7 +93,9 @@ def test_markdown_presenter_changelog_with_fixes(changelog, markdown_presenter):
 
 def test_markdown_presenter_changelog_custom_template_with_fixes(changelog):
     # scope in bold
-    markdown_presenter = MarkdownPresenter("tests/custom_template/custom_template.jinja2")
+    markdown_presenter = MarkdownPresenter(
+        "tests/custom_template/custom_template.jinja2"
+    )
     changelog.add_release("Unreleased", "HEAD", date(2020, 1, 1), None)
     changelog.add_note("", "fix", "description")
     changelog.add_note("", "fix", "description", scope="scope")

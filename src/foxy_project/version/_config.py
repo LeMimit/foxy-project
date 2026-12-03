@@ -3,16 +3,14 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import re
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from re import Pattern
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import Callable
 from typing import TypeAlias
 from typing import Union
 
@@ -27,7 +25,7 @@ if TYPE_CHECKING:
     import setuptools_scm
 
 
-VERSION_SCHEME: TypeAlias = Union[str, Callable[["setuptools_scm.version.ScmVersion"], str]]
+VERSION_SCHEME: TypeAlias = str | Callable[["setuptools_scm.version.ScmVersion"], str]
 SCMVERSION: TypeAlias = "setuptools_scm.version.ScmVersion"
 PathT: TypeAlias = Union["os.PathLike[str]", str]
 
@@ -35,7 +33,9 @@ DEFAULT_VERSION_SCHEME = "pep440-conventional-commit-foxy"
 DEFAULT_LOCAL_SCHEME = "node-and-date"
 
 # default tag regex that tries to match PEP440 style versions with prefix consisting of dashed words
-DEFAULT_TAG_REGEX = re.compile(r"^(?:[\w-]+-)?(?P<version>[vV]?\d+(?:\.\d+){0,2}[^\+]*)(?:\+.*)?$")
+DEFAULT_TAG_REGEX = re.compile(
+    r"^(?:[\w-]+-)?(?P<version>[vV]?\d+(?:\.\d+){0,2}[^\+]*)(?:\+.*)?$"
+)
 
 
 @dataclass
@@ -63,7 +63,7 @@ class Configuration:
         *,
         _require_section: bool = False,
         **kwargs: Any,
-    ) -> Configuration:
+    ) -> "Configuration":
         """
         Read Configuration from file.
         Raises exceptions when file is not found or toml is not installed or the file has invalid format.
@@ -71,20 +71,23 @@ class Configuration:
 
         use_tool_name = PYPROJECT in name
         pyproject_data = read_changelog_config(
-            setion_name="version", path=Path(name), use_tool_name=use_tool_name, require_section=_require_section
+            setion_name="version",
+            path=Path(name),
+            use_tool_name=use_tool_name,
+            require_section=_require_section,
         )
         args = get_args_for_pyproject(pyproject_data, dist_name, kwargs)
         relative_to = args.pop("relative_to", name)
         return cls.from_data(relative_to=relative_to, data=args)
 
     @classmethod
-    def from_data(cls, relative_to: str, data: dict[str, Any]) -> Configuration:
+    def from_data(cls, relative_to: str, data: dict[str, Any]) -> "Configuration":
         """
         Given configuration data create a config instance.
         """
         return cls(relative_to=relative_to, **data)
 
-    def copy(self, new: dict[str, Any]) -> Configuration:
+    def copy(self, new: dict[str, Any]) -> "Configuration":
         """
         Returns a copy of the current configuration updated with the no None fields of the given configuration.
         """

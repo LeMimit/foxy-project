@@ -3,8 +3,6 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 
 github_issue_pattern = r"(#([\w-]+))"
 github_issue_url = "{base_url}/issues/{{id}}"
@@ -23,10 +21,10 @@ default_last_release = github_last_release
 
 
 def set_gitlab() -> None:
-    global default_issue_pattern  # noqa: PLW0603
-    global default_issue_url  # noqa: PLW0603
-    global default_diff_url  # noqa: PLW0603
-    global default_last_release  # noqa: PLW0603
+    global default_issue_pattern
+    global default_issue_url
+    global default_diff_url
+    global default_last_release
 
     default_issue_pattern = gitlab_issue_pattern
     default_issue_url = gitlab_issue_url
@@ -35,10 +33,10 @@ def set_gitlab() -> None:
 
 
 def set_github() -> None:
-    global default_issue_pattern  # noqa: PLW0603
-    global default_issue_url  # noqa: PLW0603
-    global default_diff_url  # noqa: PLW0603
-    global default_last_release  # noqa: PLW0603
+    global default_issue_pattern
+    global default_issue_url
+    global default_diff_url
+    global default_last_release
 
     default_issue_pattern = github_issue_pattern
     default_issue_url = github_issue_url

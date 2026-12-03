@@ -3,8 +3,6 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import os
 import re
 
@@ -16,17 +14,19 @@ from foxy_project.changelog.domain_model import Changelog
 from foxy_project.changelog.domain_model import PresenterInterface
 
 
-default_template_dir = os.path.join(os.path.abspath(os.path.dirname(__file__)), "templates")
+default_template_dir = os.path.join(
+    os.path.abspath(os.path.dirname(__file__)), "templates"
+)
 
 default_template = {"compact": "compact.jinja2", "lastrelease": "lastrelease.jinja2"}
 
 
 class MarkdownPresenter(PresenterInterface):  # pylint: disable=too-few-public-methods
-    def __init__(self, template=None, issue_url=None):  # noqa: ARG002
+    def __init__(self, template: str | None = None, issue_url: str | None = None):
         # It is an embedded template
-        if template in default_template:
+        if template is None or template in default_template:
             template_dir = default_template_dir
-            template_name = default_template[template]
+            template_name = default_template.get(template, "compact.jinja2")
         # It is a custom template
         else:
             template_dir, template_name = os.path.split(template)

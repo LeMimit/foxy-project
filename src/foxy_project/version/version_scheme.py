@@ -3,8 +3,6 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,7 +12,7 @@ from foxy_project.changelog.repository import GitRepository
 
 
 if TYPE_CHECKING:
-    from typing import Callable
+    from collections.abc import Callable
     from typing import Concatenate
     from typing import ParamSpec
 
@@ -36,50 +34,71 @@ CALENDAR_DECEMBER_MONTH = 12
 # Calendar versionning - https://calver.org/
 
 
-def calendar_conventional_commit_foxy(version: ScmVersion) -> str:
+def calendar_conventional_commit_foxy(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=calendar_nammed_regex, guess_next=guess_next_simple_calendar, fmt=PEP440_FMT
+        version,
+        tag_pattern=calendar_nammed_regex,
+        guess_next=guess_next_simple_calendar,
+        fmt=PEP440_FMT,
     )
 
 
-def calendar_conventional_commit_foxy_next(version: ScmVersion) -> str:
+def calendar_conventional_commit_foxy_next(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=calendar_nammed_regex, guess_next=guess_next_simple_calendar, fmt=PEP440_NEXT_FMT
+        version,
+        tag_pattern=calendar_nammed_regex,
+        guess_next=guess_next_simple_calendar,
+        fmt=PEP440_NEXT_FMT,
     )
 
 
 # Semver versionning - https://semver.org/lang/fr/
 
 
-def semver_conventional_commit_foxy(version: ScmVersion) -> str:
+def semver_conventional_commit_foxy(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=semver_nammed_regex, guess_next=guess_next_simple_semver, fmt=SEMVER_FMT
+        version,
+        tag_pattern=semver_nammed_regex,
+        guess_next=guess_next_simple_semver,
+        fmt=SEMVER_FMT,
     )
 
 
-def semver_conventional_commit_next_foxy(version: ScmVersion) -> str:
+def semver_conventional_commit_next_foxy(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=semver_nammed_regex, guess_next=guess_next_simple_semver, fmt=SEMVER_NEXT_FMT
+        version,
+        tag_pattern=semver_nammed_regex,
+        guess_next=guess_next_simple_semver,
+        fmt=SEMVER_NEXT_FMT,
     )
 
 
 # PEP440 versionning - https://peps.python.org/pep-0440/
 
 
-def pep440_conventional_commit_foxy(version: ScmVersion) -> str:
+def pep440_conventional_commit_foxy(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=semver_nammed_regex, guess_next=guess_next_simple_semver, fmt=PEP440_FMT
+        version,
+        tag_pattern=semver_nammed_regex,
+        guess_next=guess_next_simple_semver,
+        fmt=PEP440_FMT,
     )
 
 
-def pep440_conventional_commit_next_foxy(version: ScmVersion) -> str:
+def pep440_conventional_commit_next_foxy(version: "ScmVersion") -> str:
     return _conventional_commit_foxy(
-        version, tag_pattern=semver_nammed_regex, guess_next=guess_next_simple_semver, fmt=PEP440_NEXT_FMT
+        version,
+        tag_pattern=semver_nammed_regex,
+        guess_next=guess_next_simple_semver,
+        fmt=PEP440_NEXT_FMT,
     )
 
 
 def _conventional_commit_foxy(
-    version: ScmVersion, tag_pattern: str, guess_next: Callable[Concatenate[ScmVersion, _P], str], fmt: str
+    version: "ScmVersion",
+    tag_pattern: str,
+    guess_next: "Callable[Concatenate[ScmVersion, _P], str]",
+    fmt: str,
 ) -> str:
     if version.exact:
         return version.format_with("{tag}")
@@ -94,12 +113,14 @@ def _conventional_commit_foxy(
     changelog = repository.generate_changelog()
 
     if changelog.releases[0].has_features:
-        return version.format_next_version(guess_next, fmt=fmt, retain=VERSION_MINOR)
+        return version.format_next_version(guess_next, fmt=fmt, retain=VERSION_MINOR)  # type: ignore
 
-    return version.format_next_version(guess_next, fmt=fmt, retain=VERSION_PATCH)
+    return version.format_next_version(guess_next, fmt=fmt, retain=VERSION_PATCH)  # type: ignore
 
 
-def guess_next_simple_calendar(version: ScmVersion, *, retain: int, increment: bool = True) -> str:
+def guess_next_simple_calendar(
+    version: "ScmVersion", *, retain: int, increment: bool = True
+) -> str:
     try:
         parts = [int(i) for i in str(version.tag).split(".")[:retain]]
     except ValueError:
@@ -118,7 +139,9 @@ def guess_next_simple_calendar(version: ScmVersion, *, retain: int, increment: b
     return f"{parts[0]:04}.{parts[1]:02}.{parts[2]:01}"
 
 
-def guess_next_simple_semver(version: ScmVersion, *, retain: int, increment: bool = True) -> str:
+def guess_next_simple_semver(
+    version: "ScmVersion", *, retain: int, increment: bool = True
+) -> str:
     try:
         parts = [int(i) for i in str(version.tag).split(".")[:retain]]
     except ValueError:

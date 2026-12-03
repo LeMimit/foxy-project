@@ -3,30 +3,21 @@
 #
 # SPDX-License-Identifier: MIT
 
-from __future__ import annotations
-
 import logging
-import sys
 
-from typing import TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
+
+from collections.abc import Callable
+from pathlib import Path
+from tomllib import loads as load_toml
 from typing import Any
-from typing import Callable
-from typing import Dict
+from typing import TypeAlias
 from typing import TypedDict
 from typing import cast
 
 
-if sys.version_info >= (3, 11):
-    from tomllib import loads as load_toml
-else:
-    from tomli import loads as load_toml
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from typing_extensions import TypeAlias
-
-TOML_RESULT: TypeAlias = Dict[str, Any]
+TOML_RESULT: TypeAlias = dict[str, Any]
 TOML_LOADER: TypeAlias = Callable[[str], TOML_RESULT]
 
 
@@ -37,7 +28,7 @@ def read_toml_content(path: Path, default: TOML_RESULT | None = None) -> TOML_RE
         if default is None:
             raise
 
-        logging.debug("%s missing, presuming default %r", path, default)
+        logger.debug("%s missing, presuming default %r", path, default)
         return default
     else:
         return load_toml(data)
