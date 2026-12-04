@@ -52,6 +52,7 @@ class Note:
         change_type: ChangeType | str,
         description: str,
         scope: str = "",
+        variant: str = "",
         body: str = "",
         footer: str = "",
     ):
@@ -60,6 +61,7 @@ class Note:
             ChangeType(change_type) if change_type else change_type
         )  # TODO Hmm..
         self.scope = scope
+        self.variant = variant
         self.description = description
         self.body = body
         self.footer = footer
@@ -71,6 +73,8 @@ class Note:
             self.sha == other.sha
             and self.change_type == other.change_type
             and self.description == other.description
+            and self.scope == other.scope
+            and self.variant == other.variant
             and self.body == other.body
             and self.footer == other.footer
         )
@@ -268,6 +272,22 @@ class Release(Note):
 
     def _has(self, type_: ChangeType) -> bool:
         return self._changes_indicators[type_]
+
+    def variants(self) -> list[str]:
+        """Returns list of unique variants in this release"""
+        variant_set = set()
+        for note in self._notes:
+            if note.variant:
+                variant_set.add(note.variant)
+        return sorted(variant_set)
+
+    def notes_by_variant(self, variant: str) -> tuple[Note, ...]:
+        """Returns notes filtered by variant"""
+        return self._notes_with(lambda x: x.variant == variant)
+
+    def has_variant(self, variant: str) -> bool:
+        """Check if release has notes for given variant"""
+        return any(note.variant == variant for note in self._notes)
 
 
 class Changelog:  # pylint: disable=too-many-instance-attributes

@@ -1,21 +1,53 @@
-{% import 'macros.jinja2' as macros -%}
-
+{% import 'macros-level3.jinja2' as macros_l3 -%}
+{% import 'macros-level4.jinja2' as macros_l4 -%}
 {%- set release = changelog.releases[0] -%}
-
 > `{{release.date}}`
-{{ macros.section('New features 🚀', release.features) -}}
-{{ macros.section('Fixes 🐞', release.fixes) -}}
-{{ macros.section('Performance improvements 🦅', release.performance_improvements) -}}
-{{ macros.section('Refactorings 🏭', release.refactorings) -}}
-{{ macros.section('Tests 🧪', release.tests) -}}
-{{ macros.section('Docs 📚', release.docs) -}}
-{{ macros.section('Tools 🧰', release.tools) -}}
-{{ macros.section('Continuous integration 🐹', release.ci) -}}
+{%- set has_unvariant = release.features|length > 0 or release.fixes|length > 0 or release.performance_improvements|length > 0 or release.refactorings|length > 0 or release.tests|length > 0 or release.docs|length > 0 or release.tools|length > 0 or release.ci|length > 0 or release.deps|length > 0 or release.builds|length > 0 or release.chore|length > 0 or release.reverts|length > 0 or release.style_changes|length > 0 -%}
+{%- if has_unvariant and not release.variants() %}
+{{ macros_l3.section('New features 🚀', release.features) -}}
+{{ macros_l3.section('Fixes 🐞', release.fixes) -}}
+{{ macros_l3.section('Performance improvements 🦅', release.performance_improvements) -}}
+{{ macros_l3.section('Refactorings 🏭', release.refactorings) -}}
+{{ macros_l3.section('Tests 🧪', release.tests) -}}
+{{ macros_l3.section('Docs 📚', release.docs) -}}
+{{ macros_l3.section('Tools 🧰', release.tools) -}}
+{{ macros_l3.section('Continuous integration 🐹', release.ci) -}}
 {%- if not release.deps_table -%}
-{{ macros.section('Dependency updates 📦', release.deps) -}}
+{{ macros_l3.section('Dependency updates 📦', release.deps) -}}
 {%- endif -%}
-{{ macros.section_table('Dependency updates 📦', release.deps_table) -}}
-{{ macros.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes) -}}
+{{ macros_l3.section_table('Dependency updates 📦', release.deps_table) -}}
+{{ macros_l3.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes) -}}
+{%- elif has_unvariant %}
+
+### All
+{{ macros_l3.section('New features 🚀', release.features, exclude_variants=true) -}}
+{{ macros_l3.section('Fixes 🐞', release.fixes, exclude_variants=true) -}}
+{{ macros_l3.section('Performance improvements 🦅', release.performance_improvements, exclude_variants=true) -}}
+{{ macros_l3.section('Refactorings 🏭', release.refactorings, exclude_variants=true) -}}
+{{ macros_l3.section('Tests 🧪', release.tests, exclude_variants=true) -}}
+{{ macros_l3.section('Docs 📚', release.docs, exclude_variants=true) -}}
+{{ macros_l3.section('Tools 🧰', release.tools, exclude_variants=true) -}}
+{{ macros_l3.section('Continuous integration 🐹', release.ci, exclude_variants=true) -}}
+{%- if not release.deps_table -%}
+{{ macros_l3.section('Dependency updates 📦', release.deps, exclude_variants=true) -}}
+{%- endif -%}
+{{ macros_l3.section_table('Dependency updates 📦', release.deps_table) -}}
+{{ macros_l3.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes, exclude_variants=true) -}}
+{%- endif %}
+{%- for variant in release.variants() %}
+### {{ variant }}
+
+{{ macros_l4.section('New features 🚀', release.features, variant) -}}
+{{ macros_l4.section('Fixes 🐞', release.fixes, variant) -}}
+{{ macros_l4.section('Performance improvements 🦅', release.performance_improvements, variant) -}}
+{{ macros_l4.section('Refactorings 🏭', release.refactorings, variant) -}}
+{{ macros_l4.section('Tests 🧪', release.tests, variant) -}}
+{{ macros_l4.section('Docs 📚', release.docs, variant) -}}
+{{ macros_l4.section('Tools 🧰', release.tools, variant) -}}
+{{ macros_l4.section('Continuous integration 🐹', release.ci, variant) -}}
+{{ macros_l4.section('Dependency updates 📦', release.deps, variant) -}}
+{{ macros_l4.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes, variant) -}}
+{%- endfor -%}
 
 {% if release.diff_url %}
 Full set of changes: [`{{release.previous_tag}}...{{release.tag}}`]({{release.diff_url}})

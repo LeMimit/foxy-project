@@ -52,8 +52,10 @@ def test_markdown_presenter_changelog_with_features(changelog, markdown_presente
     changelog.add_note("", "feat", "description", scope="scope")
     description = f"{changelog.description}\n\n" if changelog.description else ""
     assert_markdown = (
-        f"# {changelog.title}\n\n{description}## Unreleased\n\n> `2020-01-01`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# {changelog.title}\n\n{description}"
+        f"## Unreleased\n\n> `2020-01-01`\n\n"
         f"### New features 🚀\n\n* description\n* **scope**: description\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     markdown = markdown_presenter.present(changelog)
     assert assert_markdown == markdown
@@ -84,8 +86,10 @@ def test_markdown_presenter_changelog_with_fixes(changelog, markdown_presenter):
     changelog.add_note("", "fix", "description", scope="scope")
     description = f"{changelog.description}\n\n" if changelog.description else ""
     assert_markdown = (
-        f"# {changelog.title}\n\n{description}## Unreleased\n\n> `2020-01-01`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# {changelog.title}\n\n{description}"
+        f"## Unreleased\n\n> `2020-01-01`\n\n"
         f"### Fixes 🐞\n\n* description\n* **scope**: description\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     markdown = markdown_presenter.present(changelog)
     assert assert_markdown == markdown

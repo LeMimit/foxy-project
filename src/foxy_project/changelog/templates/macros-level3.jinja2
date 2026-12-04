@@ -1,13 +1,21 @@
-{%- macro section(title, notes) -%}
-{%- if notes %}
+{%- macro section(title, notes, variant=None, exclude_variants=False) -%}
+{%- set filtered_notes = [] -%}
+{%- for note in notes -%}
+{%- if variant == None and exclude_variants and note.variant -%}
+{#- Skip notes with variants when exclude_variants is true -#}
+{%- elif variant == None or note.variant == variant -%}
+{%- set _ = filtered_notes.append(note) -%}
+{%- endif -%}
+{%- endfor -%}
+{%- if filtered_notes %}
 ### {{ title }}
 
-{% for note in notes -%}
+{% for note in filtered_notes -%}
 *{% if note.scope %} **{{ note.scope }}**:{% endif %} {{ note.description }}
 {% endfor -%}
-{%- endif -%}
-{%- endmacro -%}
+{%- endif %}
 
+{%- endmacro -%}
 
 {%- macro section_table(title, dependency_updates) -%}
 {%- if dependency_updates %}

@@ -130,34 +130,34 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
 @pytest.mark.parametrize(
     "message, expected",
     [
-        ("", ("", "", "", "", "")),
-        ("feat: description", ("feat", "", "description", "", "")),
-        ("feat(scope): description", ("feat", "scope", "description", "", "")),
-        ("feat: description\n\nbody", ("feat", "", "description", "body", "")),
+        ("", ("", "", "", "", "", "")),
+        ("feat: description", ("feat", "", "", "description", "", "")),
+        ("feat(scope): description", ("feat", "scope", "", "description", "", "")),
+        ("feat: description\n\nbody", ("feat", "", "", "description", "body", "")),
         (
             "feat: description\n\nbody\nbody2",
-            ("feat", "", "description", "body\nbody2", ""),
+            ("feat", "", "", "description", "body\nbody2", ""),
         ),
-        ("feat: description\n\n", ("feat", "", "description", "", "")),
+        ("feat: description\n\n", ("feat", "", "", "description", "", "")),
         (
             "feat: description\n\nbody\nbody2\nbody3",
-            ("feat", "", "description", "body\nbody2\nbody3", ""),
+            ("feat", "", "", "description", "body\nbody2\nbody3", ""),
         ),
         (
             "feat: description\n\nparagraph1\n\nparagraph2",
-            ("feat", "", "description", "paragraph1\n\nparagraph2", ""),
+            ("feat", "", "", "description", "paragraph1\n\nparagraph2", ""),
         ),
         (
             "feat: description\n\nbody\n\nFooter: footer text",
-            ("feat", "", "description", "body", "Footer: footer text"),
+            ("feat", "", "", "description", "body", "Footer: footer text"),
         ),
         (
             "feat: description\n\nbody\n\nCloses #11",
-            ("feat", "", "description", "body", "Closes #11"),
+            ("feat", "", "", "description", "body", "Closes #11"),
         ),
         (
             "feat: description\n\nbody\n\nFooter #1\nFooter: second",
-            ("feat", "", "description", "body", "Footer #1\nFooter: second"),
+            ("feat", "", "", "description", "body", "Footer #1\nFooter: second"),
         ),
         (
             (
@@ -167,6 +167,7 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
             (
                 "feat",
                 "",
+                "",
                 "description",
                 "body1\nbody2\n\nbodypara2",
                 "Footer #1\nFooter: second but this a rather long footer\nspanning accross two lines\nFooter: third",
@@ -174,19 +175,19 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
         ),
         (
             "feat: description\n\nFooter: footer text",
-            ("feat", "", "description", "", "Footer: footer text"),
+            ("feat", "", "", "description", "", "Footer: footer text"),
         ),
         (
             "feat: description\n\nCloses #11",
-            ("feat", "", "description", "", "Closes #11"),
+            ("feat", "", "", "description", "", "Closes #11"),
         ),
         (
             "feat: description\n\nFooter #1\nFooter: second",
-            ("feat", "", "description", "", "Footer #1\nFooter: second"),
+            ("feat", "", "", "description", "", "Footer #1\nFooter: second"),
         ),
         (
             "feat(scope): description\n\nbody\n\nFooter #1",
-            ("feat", "scope", "description", "body", "Footer #1"),
+            ("feat", "scope", "", "description", "body", "Footer #1"),
         ),
         (
             (
@@ -196,6 +197,7 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
             (
                 "fix",
                 "",
+                "",
                 "correct minor typos in code",
                 "see the issue for details\n\non typos fixed.",
                 "Reviewed-by: Z\nRefs #133",
@@ -203,31 +205,54 @@ def test_tag_pattern(tags, tag_prefix, tag_pattern, expected_tags):
         ),
         (
             "feat!: description\n\nbody\n\nFooter #1",
-            ("feat", "", "description", "body", "Footer #1"),
+            ("feat", "", "", "description", "body", "Footer #1"),
         ),
         (
             "feat(scope)!: description\n\nbody\n\nFooter #1",
-            ("feat", "scope", "description", "body", "Footer #1"),
+            ("feat", "scope", "", "description", "body", "Footer #1"),
         ),
         (
             "feat: description\n\nbody\n\nBREAKING-CHANGE: details",
-            ("feat", "", "description", "body", "BREAKING-CHANGE: details"),
+            ("feat", "", "", "description", "body", "BREAKING-CHANGE: details"),
         ),
         (
             "feat: description\n\nbody\n\nBREAKING CHANGE: details",
-            ("feat", "", "description", "body", "BREAKING CHANGE: details"),
+            ("feat", "", "", "description", "body", "BREAKING CHANGE: details"),
         ),
         (
             "feat: description\n\nBREAKING-CHANGE: details",
-            ("feat", "", "description", "", "BREAKING-CHANGE: details"),
+            ("feat", "", "", "description", "", "BREAKING-CHANGE: details"),
         ),
         (
             "feat: description\n\nBREAKING CHANGE: details",
-            ("feat", "", "description", "", "BREAKING CHANGE: details"),
+            ("feat", "", "", "description", "", "BREAKING CHANGE: details"),
         ),
     ],
 )
 def test_parse_conventional_commit_with_empty_message(message, expected):
+    assert expected == GitRepository._parse_conventional_commit(message)  # pylint: disable=protected-access
+
+
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("feat(message): add feature", ("feat", "message", "", "add feature", "", "")),
+        (
+            "feat(email/sender): add sender",
+            ("feat", "sender", "email", "add sender", "", ""),
+        ),
+        (
+            "fix(message/parser): fix parsing",
+            ("fix", "parser", "message", "fix parsing", "", ""),
+        ),
+        ("chore: maintenance", ("chore", "", "", "maintenance", "", "")),
+        (
+            "feat(api/v2): add v2 endpoint",
+            ("feat", "v2", "api", "add v2 endpoint", "", ""),
+        ),
+    ],
+)
+def test_parse_conventional_commit_with_variant(message, expected):
     assert expected == GitRepository._parse_conventional_commit(message)  # pylint: disable=protected-access
 
 

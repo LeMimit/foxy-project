@@ -93,7 +93,10 @@ def test_empty_repo(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Changelog\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->"
+    )
 
 
 @pytest.mark.parametrize(
@@ -105,7 +108,10 @@ def test_option_repo(test_repo, runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Changelog\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->"
+    )
 
 
 @pytest.mark.parametrize(
@@ -117,7 +123,10 @@ def test_option_title(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Title\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Title\n<!-- markdownlint-enable MD024 -->"
+    )
 
 
 @pytest.mark.parametrize(
@@ -129,7 +138,10 @@ def test_option_description(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Changelog\n\nMy description\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n\nMy description\n<!-- markdownlint-enable MD024 -->"
+    )
 
 
 @pytest.mark.parametrize("changelog_name", ["a.out"])
@@ -142,7 +154,10 @@ def test_option_output(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Changelog\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->"
+    )
 
 
 @pytest.mark.parametrize(
@@ -164,9 +179,10 @@ def test_option_remote(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](https://github.com/Michael-F-Bryan/auto-changelog/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -189,9 +205,10 @@ def test_option_default_remote(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](https://github.com/KeNaCo/auto-changelog/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -213,9 +230,10 @@ def test_option_default_missing_remote(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -235,9 +253,10 @@ def test_option_latest_version(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](https://github.com/Michael-F-Bryan/auto-changelog/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -256,9 +275,10 @@ def test_option_unreleased(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -277,7 +297,10 @@ def test_option_skipping_unreleased(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     changelog = open_changelog().read()
-    assert changelog == "# Changelog\n"
+    assert (
+        changelog
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->"
+    )
     assert "## Unreleased" not in changelog
 
 
@@ -298,9 +321,10 @@ def test_option_issue_url(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [#1](issues.custom.com/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -330,9 +354,10 @@ def test_option_issue_pattern(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n"
         f"* Add file [PRO-1](issues.custom.com/PRO-1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -368,7 +393,10 @@ def test_option_invalid_issue_pattern(runner, open_changelog):
 def test_option_stdout(runner, open_changelog):
     result = runner.invoke(main, ["changelog", "--stdout"])
     assert result.exit_code == 0, result.stderr
-    assert result.output == "# Changelog\n\n"
+    assert (
+        result.output
+        == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -396,9 +424,10 @@ def test_option_tag_pattern(runner, open_changelog):
     changelog = open_changelog().read()
     assert "1.0.0" in changelog
     assert_content = (
-        f"# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file\n\n"
         f"### Others 🔨\n\n* Change\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -426,13 +455,14 @@ def test_option_tag_prefix(runner, open_changelog):
     assert result.exit_code == 0, result.exc_info
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## v3.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## v3.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### Others 🔨\n\n* Change2\n\n"
         f"Full set of changes: [`v2.0.0...v3.0.0`]"
         f"(https://github.com/Michael-F-Bryan/auto-changelog/compare/v2.0.0...v3.0.0)\n\n"
         f"## v2.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file\n\n"
         f"### Others 🔨\n\n* Change\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
     assert "1.0.0" not in changelog
@@ -467,8 +497,9 @@ def test_tag_prefix_and_pattern_combination(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## release-1\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## release-1\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
     assert "## 1 " not in changelog
@@ -497,8 +528,9 @@ def test_starting_commit(test_repo, runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### Fixes 🐞\n\n* Some file fix\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
     assert "Add file PRO-1" not in changelog
@@ -522,8 +554,9 @@ def test_starting_commit_is_only_commit(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## 1.0.0\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### Fixes 🐞\n\n* Some file fix\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -564,8 +597,9 @@ def test_stopping_commit(runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file PRO-1\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
     assert "Some file fix" not in changelog
@@ -585,8 +619,9 @@ def test_empty_line_body(test_repo, runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -605,8 +640,9 @@ def test_single_line_body(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -641,8 +677,9 @@ def test_triple_line_body(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -661,8 +698,9 @@ def test_multi_paragraph_body(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -681,8 +719,9 @@ def test_single_line_body_single_footer(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
@@ -704,8 +743,9 @@ def test_single_line_body_double_footer(runner, open_changelog):
     assert result.output == ""
     changelog = open_changelog().read()
     assert_content = (
-        f"# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
+        f"<!-- markdownlint-disable MD024 -->\n# Changelog\n\n## Unreleased\n\n> `{date.today().strftime('%Y-%m-%d')}`\n\n"
         f"### New features 🚀\n\n* Add file [#1](/issues/1)\n"
+        f"<!-- markdownlint-enable MD024 -->"
     )
     assert changelog == assert_content
 
