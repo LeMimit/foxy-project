@@ -29,6 +29,7 @@ A tool which generates a changelog and manage version for any git repository usi
 - [Github actions](#github-actions)
 - [Command line interface](#command-line-interface)
   - [foxy-project changelog](#foxy-project-changelog)
+  - [foxy-project check](#foxy-project-check)
   - [foxy-project version](#foxy-project-version)
 
 ## Installation
@@ -283,6 +284,7 @@ Options:
 
 Commands:
   changelog  Generate a changelog based on the commit history.
+  check      Check that a commit message is well formatted for the changelog.
   version    View project's version based on the commit history.
 ```
 
@@ -328,6 +330,56 @@ Options:
   --stopping-commit TEXT     Stopping commit to use for changelog generation
   --debug                    set logging level to DEBUG
   --help                     Show this message and exit.
+```
+
+### foxy-project check
+
+Check that a commit message is well formatted for the changelog. The message is
+parsed with the exact same logic used to parse the commit history, so a message
+that passes this check is well parsed when the changelog is generated.
+
+Use the `--json` flag to get a machine-readable output with the validity flag,
+the validation problems and the parsing metadata grouped under a `parsing` key:
+
+```console
+$ foxy-project check --json "feat(email/sender): add the sender"
+
+{
+  "valid": true,
+  "problems": [],
+  "parsing": {
+    "matched": true,
+    "type": "feat",
+    "scope": "sender",
+    "variant": "email",
+    "description": "add the sender",
+    "body": "",
+    "footer": ""
+  }
+}
+```
+
+The command exits with code `0` when the message is well formatted and `1`
+otherwise (including for `--json` output, so the exit code alone is enough to
+script validation).
+
+```console
+$ foxy-project check "feat(email/sender): add the sender"
+
+Commit message is well formatted.
+  type:        feat
+  scope:       sender
+  variant:     email
+  description: add the sender
+```
+
+In that case, the violations are printed to stderr:
+
+```console
+$ foxy-project check "notknown: add thing"
+
+Commit message is not well formatted:
+  - unknown type 'notknown'; expected one of: build, chore, ci, deps, docs, feat, fix, perf, refactor, revert, style, test, tools, version
 ```
 
 ### foxy-project version

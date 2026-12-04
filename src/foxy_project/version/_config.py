@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from collections.abc import Callable
@@ -20,14 +21,12 @@ from foxy_project.config.pyproject_reading import read_changelog_config
 
 
 if TYPE_CHECKING:
-    import os
-
     import setuptools_scm
 
 
 type VERSION_SCHEME = str | Callable[["setuptools_scm.version.ScmVersion"], str]
 type SCMVERSION = "setuptools_scm.version.ScmVersion"
-type PathT = "os.PathLike[str]" | str
+type PathT = os.PathLike[str] | str
 
 DEFAULT_VERSION_SCHEME = "pep440-conventional-commit-foxy"
 DEFAULT_LOCAL_SCHEME = "node-and-date"
