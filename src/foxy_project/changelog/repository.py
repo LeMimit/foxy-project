@@ -274,21 +274,21 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
         return title, title, date_, sha
 
     @staticmethod
-    def _extract_note_args(commit) -> tuple[str, str, str, str, str, str]:
+    def _extract_note_args(commit) -> tuple[str, str, str, str, str, str, str]:
         """Extracts arguments for release Note from commit"""
         sha = commit.hexsha
         message = commit.message
-        type_, scope, description, body, footer = (
+        type_, scope, variant, description, body, footer = (
             GitRepository._parse_conventional_commit(message)
         )
-        return sha, type_, description, scope, body, footer
+        return sha, type_, description, scope, variant, body, footer
 
     @staticmethod
-    def _parse_conventional_commit(message: str) -> tuple[str, str, str, str, str]:
-        type_ = scope = description = body_footer = body = footer = ""
+    def _parse_conventional_commit(message: str) -> tuple[str, str, str, str, str, str]:
+        type_ = scope = variant = description = body_footer = body = footer = ""
         # TODO this is less restrictive version of re. I have somewhere more restrictive one, maybe as option?
         match = re.match(
-            r"^(\w+)(\([\w\-.]+\))?!?: (.*)(\n\n[\w\W]*)?$", message.strip()
+            r"^(\w+)(\([\w\-./]+\))?!?: (.*)(\n\n[\w\W]*)?$", message.strip()
         )
         if match:
             type_, scope, description, body_footer = match.groups(default="")
@@ -299,6 +299,11 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
             )
         if scope:
             scope = scope[1:-1]
+            # Parse variant/scope syntax
+            if "/" in scope:
+                parts = scope.split("/", 1)
+                variant = parts[0]
+                scope = parts[1]
         if body_footer:
             bf_match = re.match(
                 r"^(\n\n[\w\W]+?)?(\n\n([a-zA-Z-]+|BREAKING[- ]CHANGE)(: | #)[\w\W]+)$",
@@ -310,4 +315,4 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
                 footer = result[1][2:]
             else:
                 body = body_footer[2:]
-        return type_, scope, description, body, footer
+        return type_, scope, variant, description, body, footer

@@ -21,11 +21,13 @@ type-check:
 	uv run ty check src/foxy_project tests/
 
 precommit:
-	uv run pre-commit install
-	uv run pre-commit run --all-files
+	pre-commit run --all-files
 
 build:
 	uv build
 
 run:
 	uv run foxy-project --version
+
+examples:
+	cd examples && python generate_no_variant.py && python generate_variants.py && python generate_mixed.py
