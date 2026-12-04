@@ -1,6 +1,18 @@
+<!-- markdownlint-disable MD024 -->
 # foxy-project
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
+
+## 2.6.0
+
+> `2026-12-04`
+
+### New features 🚀
+
+* **check**: add new command to check syntax of commit ([#81](https://github.com/LeMimit/foxy-project/issues/81))
+* **version**: do not regenerate version file if no change ([#82](https://github.com/LeMimit/foxy-project/issues/82))
+
+Full set of changes: [`2.5.0...2.6.0`](https://github.com/LeMimit/foxy-project/compare/2.5.0...2.6.0)
 
 ## 2.5.0
 
@@ -176,7 +188,7 @@ Full set of changes: [`1.0.0...1.1.0`](https://github.com/LeMimit/foxy-project/c
 ### Tools 🧰
 
 * **hatch**: use hatch as build system ([#4](https://github.com/LeMimit/foxy-project/issues/4))
-
+<!-- markdownlint-enable MD024 -->
 <!-- foxy-changelog-above -->
 
 <!-- Changelog from https://github.com/KeNaCo/auto-changelog repository -->
