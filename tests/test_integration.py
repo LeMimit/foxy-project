@@ -802,3 +802,51 @@ def test_no_debug(caplog, runner, open_changelog):
     assert result.exit_code == 0, result.stderr
     assert result.output == ""
     assert "Logging level has been set to DEBUG" not in caplog.text
+
+
+@pytest.fixture
+def version_repo(test_repo):
+    with open("pyproject.toml", "w", encoding="utf-8") as f:
+        f.write(
+            "[tool.foxy-project.version]\n"
+            "version_scheme = 'pep440-conventional-commit-foxy'\n"
+            "local_scheme = 'node-and-date'\n"
+            'version_file = "version.txt"\n'
+        )
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "chore: init"], check=True)
+    return test_repo
+
+
+def test_version_file_rewritten_when_version_changes(version_repo, runner):
+    import os
+
+    result = runner.invoke(main, ["version", "--no-print"])
+    assert result.exit_code == 0, result.stderr
+    version_file = os.path.join(version_repo, "version.txt")
+    with open(version_file, encoding="utf-8") as f:
+        first_content = f.read()
+
+    # A new commit changes the version -> file must be rewritten
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-q", "-m", "feat: next commit"], check=True
+    )
+    result = runner.invoke(main, ["version", "--no-print"])
+    assert result.exit_code == 0, result.stderr
+    with open(version_file, encoding="utf-8") as f:
+        second_content = f.read()
+    assert second_content != first_content
+
+
+def test_version_file_not_rewritten_when_version_unchanged(version_repo, runner):
+    import os
+
+    result = runner.invoke(main, ["version", "--no-print"])
+    assert result.exit_code == 0, result.stderr
+    version_file = os.path.join(version_repo, "version.txt")
+    old_mtime = 1000000000  # far in the past, so a rewrite would necessarily change it
+    os.utime(version_file, (old_mtime, old_mtime))
+
+    result = runner.invoke(main, ["version", "--no-print"])
+    assert result.exit_code == 0, result.stderr
+    assert os.path.getmtime(version_file) == old_mtime
