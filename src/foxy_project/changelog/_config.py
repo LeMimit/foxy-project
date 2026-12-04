@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ class Configuration:
     stopping_commit: str = "HEAD"
     dist_name: str | None = None
     root: str = "."
+    variant_emojis: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_file(

@@ -256,7 +256,10 @@ def changelog(
         tag_prefix=configuration.tag_prefix,
         tag_pattern=configuration.tag_pattern,
     )
-    presenter = MarkdownPresenter(template=configuration.template)
+    presenter = MarkdownPresenter(
+        template=configuration.template,
+        variant_emojis=configuration.variant_emojis,
+    )
     changelog = generate_changelog(
         repository,
         presenter,

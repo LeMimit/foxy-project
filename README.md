@@ -202,6 +202,13 @@ stdout=false
 starting_commit=""
 stopping_commit="HEAD"
 
+# Variant emojis (optional)
+# Configure emojis to display before variant names in the changelog
+[tool.foxy-project.changelog.variants]
+api = "📡"
+cli = "🖥️"
+ui = "🎨"
+
 # Version configuration
 
 [version]
@@ -220,6 +227,33 @@ tag_regex=""
 parentdir_prefix_version=""
 fallback_version=""
 ```
+
+### Variant Emojis
+
+You can configure emojis to display before variant names in the changelog. This is useful for visually distinguishing between different components or modules of your project.
+
+```toml
+[tool.foxy-project.changelog.variants]
+api = "📡"
+cli = "🖥️"
+ui = "🎨"
+docs = "📚"
+infra = "🏗️"
+```
+
+The generated changelog will show:
+
+```markdown
+### 📡 api
+#### New features 🚀
+* add REST endpoint
+
+### 🖥️ cli
+#### New features 🚀
+* add CLI command
+```
+
+Variants without a configured emoji will display without an emoji (backward compatible).
 
 ## Github actions
 

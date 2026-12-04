@@ -17,9 +17,9 @@
 {%- endif -%}
 {{ macros_l3.section_table('Dependency updates 📦', release.deps_table) -}}
 {{ macros_l3.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes) -}}
-{%- elif has_unvariant %}
+{%- elif has_unvariant and release.has_unvariant_notes() %}
 
-### All
+### All variant
 {{ macros_l3.section('New features 🚀', release.features, exclude_variants=true) -}}
 {{ macros_l3.section('Fixes 🐞', release.fixes, exclude_variants=true) -}}
 {{ macros_l3.section('Performance improvements 🦅', release.performance_improvements, exclude_variants=true) -}}
@@ -33,10 +33,15 @@
 {%- endif -%}
 {{ macros_l3.section_table('Dependency updates 📦', release.deps_table) -}}
 {{ macros_l3.section('Others 🔨', release.builds+release.chore+release.reverts+release.style_changes, exclude_variants=true) -}}
-{%- endif %}
-{%- for variant in release.variants() %}
+{%- else %}
+{% endif -%}
+{%- for variant in release.variants() -%}
+{%- set emoji = variant_emojis.get(variant, "") -%}
+{%- if emoji %}
+### {{ emoji }} {{ variant }}
+{%- else %}
 ### {{ variant }}
-
+{%- endif %}
 {{ macros_l4.section('New features 🚀', release.features, variant) -}}
 {{ macros_l4.section('Fixes 🐞', release.fixes, variant) -}}
 {{ macros_l4.section('Performance improvements 🦅', release.performance_improvements, variant) -}}
@@ -52,3 +57,4 @@
 {% if release.diff_url %}
 Full set of changes: [`{{release.previous_tag}}...{{release.tag}}`]({{release.diff_url}})
 {% endif -%}
+<!-- markdownlint-enable MD024 -->

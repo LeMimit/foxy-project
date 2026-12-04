@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from foxy_project.changelog.domain_model import Changelog
 from foxy_project.changelog.presenter import MarkdownPresenter
@@ -98,12 +99,19 @@ changelog.add_note("sha63", "style", "format CLI initial code", variant="cli")
 changelog.add_note("sha64", "chore", "initialize repository")
 changelog.add_note("sha65", "docs", "add initial README")
 
-md = MarkdownPresenter("compact")
-import os
+output_path = Path(__file__).parent / "generated"
+output_path.mkdir(exist_ok=True)
 
+# Render with compact template (all releases)
+presenter_compact = MarkdownPresenter("compact")
+output_compact = presenter_compact.present(changelog)
+with open(output_path / "output_mixed_compact.md", "w", encoding="utf-8") as f:
+    f.write(output_compact)
+print("Generated output_mixed_compact.md with all releases")
 
-os.makedirs("generated", exist_ok=True)
-with open("generated/output_mixed.md", "w", encoding="utf-8") as f:
-    f.write(md.present(changelog))
-
-print("Generated output_mixed.md with 2 releases")
+# Render with lastrelease template (only latest release)
+presenter_last = MarkdownPresenter("lastrelease")
+output_last = presenter_last.present(changelog)
+with open(output_path / "output_mixed_lastrelease.md", "w", encoding="utf-8") as f:
+    f.write(output_last)
+print("Generated output_mixed_lastrelease.md with latest release only")
