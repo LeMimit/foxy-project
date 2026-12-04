@@ -28,6 +28,7 @@ from foxy_project.changelog.domain_model import Changelog
 from foxy_project.changelog.domain_model import RepositoryInterface
 from foxy_project.changelog.domain_model import calendar_nammed_regex
 from foxy_project.changelog.domain_model import semver_nammed_regex
+from foxy_project.changelog.parsing import parse_conventional_commit
 
 
 if TYPE_CHECKING:
@@ -285,34 +286,12 @@ class GitRepository(RepositoryInterface):  # pylint: disable=too-few-public-meth
 
     @staticmethod
     def _parse_conventional_commit(message: str) -> tuple[str, str, str, str, str, str]:
-        type_ = scope = variant = description = body_footer = body = footer = ""
-        # TODO this is less restrictive version of re. I have somewhere more restrictive one, maybe as option?
-        match = re.match(
-            r"^(\w+)(\([\w\-./]+\))?!?: (.*)(\n\n[\w\W]*)?$", message.strip()
+        parsed = parse_conventional_commit(message)
+        return (
+            parsed.type,
+            parsed.scope,
+            parsed.variant,
+            parsed.description,
+            parsed.body,
+            parsed.footer,
         )
-        if match:
-            type_, scope, description, body_footer = match.groups(default="")
-        else:
-            locallogger = logging.getLogger("repository._parse_conventional_commit")
-            locallogger.debug(
-                "Commit message did not match expected pattern: %s", message
-            )
-        if scope:
-            scope = scope[1:-1]
-            # Parse variant/scope syntax
-            if "/" in scope:
-                parts = scope.split("/", 1)
-                variant = parts[0]
-                scope = parts[1]
-        if body_footer:
-            bf_match = re.match(
-                r"^(\n\n[\w\W]+?)?(\n\n([a-zA-Z-]+|BREAKING[- ]CHANGE)(: | #)[\w\W]+)$",
-                body_footer,
-            )
-            if bf_match:
-                result = bf_match.groups(default="")
-                body = result[0][2:]
-                footer = result[1][2:]
-            else:
-                body = body_footer[2:]
-        return type_, scope, variant, description, body, footer

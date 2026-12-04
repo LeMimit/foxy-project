@@ -16,11 +16,8 @@ from foxy_project.changelog.repository import GitRepository
 if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Concatenate
-    from typing import ParamSpec
 
     from setuptools_scm.version import ScmVersion
-
-    _P = ParamSpec("_P")
 
 
 PEP440_FMT = "{guessed}.dev{distance}"
@@ -99,7 +96,7 @@ def pep440_conventional_commit_next_foxy(version: ScmVersion) -> str:
 def _conventional_commit_foxy[**P](
     version: ScmVersion,
     tag_pattern: str,
-    guess_next: Callable[Concatenate[ScmVersion, _P], str],
+    guess_next: Callable[Concatenate[ScmVersion, P], str],
     fmt: str,
 ) -> str:
     if version.exact:
