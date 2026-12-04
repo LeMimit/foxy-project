@@ -21,6 +21,8 @@ from setuptools_scm import get_version
 from foxy_project.config.pyproject_reading import FOXY_PROJECT_TOML
 from foxy_project.config.pyproject_reading import PYPROJECT
 from foxy_project.version._config import Configuration
+from foxy_project.version._version_file import validate_template
+from foxy_project.version._version_file import version_as_tuple
 from foxy_project.version.version_scheme import calendar_conventional_commit_foxy_next
 from foxy_project.version.version_scheme import pep440_conventional_commit_next_foxy
 from foxy_project.version.version_scheme import semver_conventional_commit_next_foxy
@@ -190,8 +192,7 @@ def version(
         root=configuration.root,
         version_scheme=configuration.version_scheme,
         local_scheme=configuration.local_scheme,
-        version_file=configuration.version_file,
-        version_file_template=configuration.version_file_template,
+        version_file=None,
         relative_to=configuration.relative_to,
         tag_regex=configuration.tag_regex,
         fallback_version=configuration.fallback_version,
@@ -199,6 +200,43 @@ def version(
     )
     if not no_print:
         click.echo(version)
+
+    if configuration.version_file is not None:
+        _write_version_file_if_changed(configuration, version)
+
+
+def _write_version_file_if_changed(configuration: Configuration, version: str) -> None:
+    """Write the configured version file, skipping the rewrite when the content is unchanged.
+
+    This mirrors setuptools-scm's version_file handling (target location, template
+    validation and default templates) but avoids touching the file (and resetting
+    its mtime) when the generated content did not change, which downstream build
+    tools rely on to avoid unnecessary rebuilds.
+
+    Note: templates referencing an ``scm_version`` keyword are not supported (the
+    documented contract for ``version_file_template`` is the ``version`` keyword,
+    with ``version_tuple`` available for the default templates).
+    """
+    version_file = Path(str(configuration.version_file))
+    if version_file.is_absolute():
+        raise ValueError(f"{version_file=} must be a relative path")
+
+    if configuration.relative_to is not None:
+        target = Path(str(configuration.relative_to)).parent / version_file
+    else:
+        # relative_to is unset (no config file found and no --relative-to);
+        # resolve relative to the repository root
+        target = Path(configuration.root) / version_file
+
+    template = validate_template(target, configuration.version_file_template)
+    content = template.format(version=version, version_tuple=version_as_tuple(version))
+
+    if target.exists() and target.read_text(encoding="utf-8") == content:
+        logger.debug("version file %s is already up to date, skipping rewrite", target)
+        return
+
+    logger.debug("writing version file %s", target)
+    target.write_text(content, encoding="utf-8")
 
 
 def _find_file(parent: str, name: str) -> str | None:
