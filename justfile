@@ -30,4 +30,6 @@ run:
 	uv run foxy-project --version
 
 examples:
-	cd examples && python generate_no_variant.py && python generate_variants.py && python generate_mixed.py
+	@echo "Running all examples..."
+	@for f in examples/generate_*.py; do echo "Running: $f"; uv run "$f"; if [ $? -ne 0 ]; then echo "Error running $f"; exit 1; fi; echo ""; done
+	@echo "All examples completed successfully."

@@ -89,6 +89,8 @@ def get_args_for_pyproject(
         else:
             assert dist_name == section["dist_name"]
             section.pop("dist_name")
+    if "variants" in section:
+        section["variant_emojis"] = section.pop("variants")
     if dist_name is None:
         # minimal pep 621 support for figuring the pretend keys
         dist_name = pyproject.project_name

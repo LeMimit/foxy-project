@@ -289,6 +289,10 @@ class Release(Note):
         """Check if release has notes for given variant"""
         return any(note.variant == variant for note in self._notes)
 
+    def has_unvariant_notes(self) -> bool:
+        """Check if release has notes without a variant"""
+        return any(not note.variant for note in self._notes)
+
 
 class Changelog:  # pylint: disable=too-many-instance-attributes
     def __init__(  # pylint: disable=too-many-arguments

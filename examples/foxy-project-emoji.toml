@@ -1,0 +1,9 @@
+[tool.foxy-project.changelog]
+title = "Changelog with Variant Emojis"
+
+[tool.foxy-project.changelog.variants]
+api = "📡"
+cli = "🖥️"
+ui = "🎨"
+docs = "📚"
+infra = "🏗️"
