@@ -2,6 +2,25 @@
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
 
+## 2.5.0
+
+> `2026-12-04`
+
+### New features 🚀
+
+* **variant**: make possible to display emoji ([#79](https://github.com/LeMimit/foxy-project/issues/79))
+* **variant**: add support for variants ([#78](https://github.com/LeMimit/foxy-project/issues/78))
+
+### Refactorings 🏭
+
+* **project**: use uv as project manager ([#76](https://github.com/LeMimit/foxy-project/issues/76))
+
+### Dependency updates 📦
+
+* **python**: support 3.14 remove support for 3.11 ([#77](https://github.com/LeMimit/foxy-project/issues/77))
+
+Full set of changes: [`2.4.1...2.5.0`](https://github.com/LeMimit/foxy-project/compare/2.4.1...2.5.0)
+
 ## 2.4.1
 
 > `2024-02-11`
