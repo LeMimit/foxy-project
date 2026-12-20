@@ -3,6 +3,18 @@
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
 
+## 2.7.0
+
+> `2026-12-20`
+
+### New features 🚀
+
+* **module**: add support for groups ([#86](https://github.com/LeMimit/foxy-project/issues/86))
+* **module**: support add and remove command ([#85](https://github.com/LeMimit/foxy-project/issues/85))
+* **module**: add module support ([#84](https://github.com/LeMimit/foxy-project/issues/84))
+
+Full set of changes: [`2.6.0...2.7.0`](https://github.com/LeMimit/foxy-project/compare/2.6.0...2.7.0)
+
 ## 2.6.0
 
 > `2026-12-04`
