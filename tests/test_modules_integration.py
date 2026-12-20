@@ -214,6 +214,11 @@ def test_is_tracked_detects_files_gitlinks_and_ignores(tmp_path: Path) -> None:
     gitlink = root / "vendor" / "link"
     gitlink.mkdir(parents=True)
     _git(["init", "-q"], gitlink)
+    # the nested repo does not inherit the outer repo's local config, and CI
+    # runners have no global identity, so configure it here as well
+    _git(["config", "user.name", "John Doe"], gitlink)
+    _git(["config", "user.email", "john.doe@email"], gitlink)
+    _git(["config", "commit.gpgsign", "false"], gitlink)
     (gitlink / "file.txt").write_text("x", encoding="utf-8")
     _git(["add", "file.txt"], gitlink)
     _git(["commit", "-qm", "feat: first"], gitlink)
