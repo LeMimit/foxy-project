@@ -21,6 +21,7 @@ A tool which generates a changelog and manage version for any git repository usi
   - [pep440-conventional-commit-foxy](#pep440-conventional-commit-foxy)
   - [semver-conventional-commit-foxy](#semver-conventional-commit-foxy)
   - [calendar-conventional-commit-foxy](#calendar-conventional-commit-foxy)
+- [Modules](#modules)
 - [Configuration](#configuration)
   - [Python project](#python-project)
   - [Hatch](#hatch)
@@ -30,6 +31,7 @@ A tool which generates a changelog and manage version for any git repository usi
 - [Command line interface](#command-line-interface)
   - [foxy-project changelog](#foxy-project-changelog)
   - [foxy-project check](#foxy-project-check)
+  - [foxy-project modules](#foxy-project-modules)
   - [foxy-project version](#foxy-project-version)
 
 ## Installation
@@ -127,6 +129,47 @@ Logic:
 A commit with `feat` type activates an increment of the montg, otherwise all other types will activate an increment of the patch.
 The year is automatically incremented at the end a year.
 Then appends `.devN` where `N` is the distance between the current commit and the previous tag.
+
+## Modules
+
+`foxy-project` can vendor external git repositories into your project tree, as an alternative to git submodules.
+Each module is declared in the configuration with its remote `url`, a pin (`ref` or `sha`, exactly one of them), and the `path` of its checkout, resolved relative to the project root (absolute paths are accepted as-is).
+`url` can also be a local filesystem path, which is handy for testing or for monorepo layouts.
+
+### Configuration
+
+```toml
+# pyproject.toml
+[tool.foxy-project.modules]
+
+[tool.foxy-project.modules.shared]
+url = "https://github.com/example/shared.git"
+ref = "v1.2.3"              # a ref, resolved to the tip SHA at lock time
+path = "vendor/shared"
+
+[tool.foxy-project.modules.pinned]
+url = "https://github.com/example/pinned.git"
+sha = "65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b"  # an exact commit
+path = "vendor/pinned"
+```
+
+The same entries can be declared under `[modules.<name>]` in `foxy-project.toml`.
+
+### Locking and checkouts
+
+- `foxy-project modules lock [NAME]` resolves the config entries into `foxy-project.lock` (committed at the project root):
+  `ref` entries resolve through `git ls-remote` to the ref tip, peeling annotated tags; `sha` entries are copied as-is.
+  Without `NAME`, the whole lock is rewritten; with `NAME`, only that entry is updated and the rest is kept.
+- `foxy-project modules sync [NAME]` materializes the checkouts from the lock: a plain git clone, shallow first with a full-fetch fallback, detached at the locked SHA.
+  It never re-resolves refs, refuses to move a dirty checkout, errors on a missing or stale lock, and appends each materialized module path to `.gitignore`.
+- `foxy-project modules check [--sync]` verifies the full chain: the checkout exists, HEAD equals the lock SHA, the lock SHA equals the config SHA for `sha` entries, and the module path is not tracked by the parent git repository.
+  Any failure exits 1; dirty working trees are warnings only. `--sync` materializes missing and drifted checkouts from the lock, then re-verifies — it never rewrites the lock.
+- `foxy-project modules list` prints a status table: name, ref or sha, path, and status (aligned, drifted, missing, dirty, lock stale, lock missing).
+
+### Migrating from git submodules
+
+There is no migration command: remove the submodule manually (`git submodule deinit -f <path>`, `git rm <path>`, then clean up `.gitmodules` and the `.git/config` entries).
+If a leftover submodule gitlink remains in the index, `foxy-project modules check` reports the path as tracked and exits 1.
 
 ## Configuration
 
@@ -285,6 +328,7 @@ Options:
 Commands:
   changelog  Generate a changelog based on the commit history.
   check      Check that a commit message is well formatted for the changelog.
+  modules    Manage vendored git modules declared in the project configuration.
   version    View project's version based on the commit history.
 ```
 
@@ -380,6 +424,26 @@ $ foxy-project check "notknown: add thing"
 
 Commit message is not well formatted:
   - unknown type 'notknown'; expected one of: build, chore, ci, deps, docs, feat, fix, perf, refactor, revert, style, test, tools, version
+```
+
+### foxy-project modules
+
+Manage vendored git modules declared in the project configuration.
+See the [Modules](#modules) section for the configuration and the command semantics.
+
+```console
+Usage: foxy-project modules [OPTIONS] COMMAND [ARGS]...
+
+  Manage vendored git modules declared in the project configuration.
+
+Options:
+  --help  Show this message and exit.
+
+Commands:
+  check  Verify module checkouts against the lock file.
+  list   Show the status of each vendored module.
+  lock   Resolve config entries into foxy-project.lock.
+  sync   Materialize checkouts from foxy-project.lock.
 ```
 
 ### foxy-project version
