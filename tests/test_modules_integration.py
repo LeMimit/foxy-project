@@ -9,6 +9,7 @@ import subprocess
 
 from pathlib import Path
 from subprocess import CompletedProcess
+from tomllib import loads as load_toml
 
 import pytest
 
@@ -465,3 +466,470 @@ def test_list_shows_aligned_drifted_and_missing_statuses(
     )
     result = runner.invoke(main, ["modules", "list"])
     assert "drifted" in result.output
+
+
+def test_add_writes_config_lock_and_checkout(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    config = (project / "foxy-project.toml").read_text(encoding="utf-8")
+    data = load_toml(config)
+    assert data["modules"]["mod"] == {
+        "url": str(bare),
+        "path": "vendor/mod",
+        "ref": "v1.0.0",
+    }
+    assert read_lock(project).shas == {"mod": remote["first"]}
+    checkout = project / "vendor" / "mod"
+    assert head_sha(checkout) == remote["first"]
+    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/mod/\n"
+
+
+def test_add_no_sync_writes_config_and_lock_without_checkout(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--sha",
+            str(remote["second"]),
+            "--no-sync",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert read_lock(project).shas == {"mod": remote["second"]}
+    assert not (project / "vendor" / "mod").exists()
+    assert not (project / ".gitignore").exists()
+
+
+def test_add_pyproject_preserves_existing_content_and_comments(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(
+        '# leading comment\n[project]\nname = "demo"  # trailing\n'
+        "\n[tool.ruff]\nline-length = 100\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v0.2.0",
+            "--pyproject",
+            "--no-sync",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    text = pyproject.read_text(encoding="utf-8")
+    assert "# leading comment" in text
+    assert 'name = "demo"  # trailing' in text
+    assert "line-length = 100" in text
+    data = load_toml(text)
+    assert data["tool"]["foxy-project"]["modules"]["mod"] == {
+        "url": str(bare),
+        "path": "vendor/mod",
+        "ref": "v0.2.0",
+    }
+    assert not (project / "foxy-project.toml").exists()
+
+
+def test_add_existing_name_needs_force_then_updates_partially(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    first = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+            "--no-sync",
+        ],
+    )
+    assert first.exit_code == 0, first.stderr
+    again = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v0.2.0",
+            "--no-sync",
+        ],
+    )
+    assert again.exit_code == 1
+    assert "--force" in again.stderr
+    # partial update: --sha overwrites and clears the previous ref
+    updated = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--sha",
+            str(remote["second"]),
+            "--force",
+            "--no-sync",
+        ],
+    )
+    assert updated.exit_code == 0, updated.stderr
+    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
+    assert data["modules"]["mod"] == {
+        "url": str(bare),
+        "path": "vendor/mod",
+        "sha": str(remote["second"]),
+    }
+    assert read_lock(project).shas == {"mod": remote["second"]}
+
+
+def test_add_rejects_both_ref_and_sha_exiting_1_without_writing(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+            "--sha",
+            str(remote["second"]),
+        ],
+    )
+    assert result.exit_code == 1
+    assert not (project / "foxy-project.toml").exists()
+    assert not (project / LOCK_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["modules", "add", "mod", "--ref", "v1.0.0"],
+        ["modules", "add", "mod", "--url", "https://example.com/x.git"],
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            "https://example.com/x.git",
+            "--path",
+            "vendor/mod",
+        ],
+    ],
+)
+def test_add_missing_required_flags_exits_1_without_writing(
+    runner: CliRunner, project: Path, flags: list[str]
+) -> None:
+    result = runner.invoke(main, flags)
+    assert result.exit_code == 1
+    assert not (project / "foxy-project.toml").exists()
+    assert not (project / LOCK_FILE).exists()
+
+
+def test_add_path_collision_exits_1_writing_nothing(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"one": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/one"}},
+    )
+    before = (project / "pyproject.toml").read_bytes()
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "two",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/one",
+            "--ref",
+            "v0.2.0",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "vendor/one" in result.stderr
+    assert "one" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == before
+    assert not (project / "foxy-project.toml").exists()
+    assert not (project / LOCK_FILE).exists()
+
+
+def test_add_unknown_ref_rolls_back_config_and_lock_byte_identical(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    (project / "foxy-project.toml").write_text(
+        '# keep me\n[modules.existing]\nurl = "https://example.com/existing.git"\n'
+        'ref = "main"\npath = "vendor/existing"\n',
+        encoding="utf-8",
+    )
+    (project / LOCK_FILE).write_text(
+        f'[modules.existing]\nsha = "{remote["first"]}"\n', encoding="utf-8"
+    )
+    config_before = (project / "foxy-project.toml").read_bytes()
+    lock_before = (project / LOCK_FILE).read_bytes()
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "no-such-ref",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "no-such-ref" in result.stderr
+    assert "check the ref name" in result.stderr
+    assert (project / "foxy-project.toml").read_bytes() == config_before
+    assert (project / LOCK_FILE).read_bytes() == lock_before
+
+
+def test_remove_deletes_config_and_lock_entries_and_keeps_checkout(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    added = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+        ],
+    )
+    assert added.exit_code == 0, added.stderr
+    result = runner.invoke(main, ["modules", "remove", "mod"])
+    assert result.exit_code == 0, result.stderr
+    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
+    assert "mod" not in data.get("modules", {})
+    assert read_lock(project).shas == {}
+    # the checkout and its .gitignore line stay on disk
+    checkout = project / "vendor" / "mod"
+    assert head_sha(checkout) == remote["first"]
+    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/mod/\n"
+    assert "checkout kept" in result.output
+
+
+def test_remove_entry_declared_in_pyproject(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(
+        '# leading comment\n[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    added = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--sha",
+            str(remote["second"]),
+            "--pyproject",
+            "--no-sync",
+        ],
+    )
+    assert added.exit_code == 0, added.stderr
+    result = runner.invoke(main, ["modules", "remove", "mod"])
+    assert result.exit_code == 0, result.stderr
+    text = pyproject.read_text(encoding="utf-8")
+    assert "# leading comment" in text
+    assert 'name = "demo"' in text
+    assert "mod" not in (
+        load_toml(text).get("tool", {}).get("foxy-project", {}).get("modules", {})
+    )
+    assert read_lock(project).shas == {}
+
+
+def test_remove_unknown_name_exits_1(runner: CliRunner, project: Path) -> None:
+    result = runner.invoke(main, ["modules", "remove", "nope"])
+    assert result.exit_code == 1
+    assert "no module 'nope' in the project configuration" in result.stderr
+
+
+def test_remove_delete_checkout_removes_directory_and_gitignore_line(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    # a similar path must not be over-removed
+    (project / ".gitignore").write_text("target/\nvendor/modx/\n", encoding="utf-8")
+    added = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+        ],
+    )
+    assert added.exit_code == 0, added.stderr
+    result = runner.invoke(main, ["modules", "remove", "mod", "--delete-checkout"])
+    assert result.exit_code == 0, result.stderr
+    assert not (project / "vendor" / "mod").exists()
+    assert (project / ".gitignore").read_text(
+        encoding="utf-8"
+    ) == "target/\nvendor/modx/\n"
+    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
+    assert "mod" not in data.get("modules", {})
+    assert read_lock(project).shas == {}
+
+
+def test_remove_delete_checkout_refuses_dirty_then_force_deletes(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    added = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "mod",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/mod",
+            "--ref",
+            "v1.0.0",
+        ],
+    )
+    assert added.exit_code == 0, added.stderr
+    checkout = project / "vendor" / "mod"
+    (checkout / "file.txt").write_text("local edit", encoding="utf-8")
+    config_before = (project / "foxy-project.toml").read_bytes()
+    lock_before = (project / LOCK_FILE).read_bytes()
+    refused = runner.invoke(main, ["modules", "remove", "mod", "--delete-checkout"])
+    assert refused.exit_code == 1
+    assert "--force" in refused.stderr
+    # nothing was touched: the refusal happens before any removal
+    assert checkout.exists()
+    assert (project / "foxy-project.toml").read_bytes() == config_before
+    assert (project / LOCK_FILE).read_bytes() == lock_before
+    forced = runner.invoke(
+        main, ["modules", "remove", "mod", "--delete-checkout", "--force"]
+    )
+    assert forced.exit_code == 0, forced.stderr
+    assert not checkout.exists()
+
+
+def test_remove_one_module_keeps_the_other(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    for name, ref, path in (
+        ("one", "v1.0.0", "vendor/one"),
+        ("two", "v0.2.0", "vendor/two"),
+    ):
+        result = runner.invoke(
+            main,
+            [
+                "modules",
+                "add",
+                name,
+                "--url",
+                str(bare),
+                "--path",
+                path,
+                "--ref",
+                ref,
+                "--no-sync",
+            ],
+        )
+        assert result.exit_code == 0, result.stderr
+    result = runner.invoke(main, ["modules", "remove", "one"])
+    assert result.exit_code == 0, result.stderr
+    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
+    assert "one" not in data["modules"]
+    assert data["modules"]["two"] == {
+        "url": str(bare),
+        "path": "vendor/two",
+        "ref": "v0.2.0",
+    }
+    assert read_lock(project).shas == {"two": remote["second"]}

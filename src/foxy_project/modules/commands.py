@@ -6,10 +6,17 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
+
 from pathlib import Path
+from typing import TYPE_CHECKING
+from typing import NoReturn
 
 import click
 
+from foxy_project.modules import config_writing
 from foxy_project.modules import workspace
 from foxy_project.modules.config import Module
 from foxy_project.modules.config import ModuleConfigError
@@ -19,6 +26,22 @@ from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.lock import write_lock
 from foxy_project.modules.workspace import WorkspaceError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def _clear_readonly(
+    func: Callable[[str], object], path: str, err: BaseException
+) -> None:
+    """shutil.rmtree onexc handler: clear the read-only bit and retry.
+
+    Git marks loose objects read-only on Windows, which makes plain removal
+    fail with an access error.
+    """
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
 
 
 def _project_root() -> Path:
@@ -73,6 +96,228 @@ def _status(root: Path, module: Module, lock: Lock, lock_file_present: bool) -> 
 @click.group(help="Manage vendored git modules declared in the project configuration.")
 def modules() -> None:
     pass
+
+
+@modules.command(
+    name="add", help="Add or update a vendored module, then lock and sync it."
+)
+@click.argument("name")
+@click.option("--url", help="Git repository url of the module.")
+@click.option(
+    "--path", "module_path", help="Checkout path, relative to the project root."
+)
+@click.option("--ref", help="Git ref to lock; resolved through git ls-remote.")
+@click.option("--sha", help="Commit sha to lock; copied as-is.")
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Update an existing entry instead of failing: only the given flags"
+    " overwrite fields; --sha clears an existing ref and --ref clears an existing sha.",
+)
+@click.option(
+    "--no-sync",
+    is_flag=True,
+    default=False,
+    help="Write the config and lock entries without materializing the checkout.",
+)
+@click.option(
+    "--pyproject",
+    is_flag=True,
+    default=False,
+    help="Write [tool.foxy-project.modules.NAME] in pyproject.toml instead of"
+    " [modules.NAME] in foxy-project.toml.",
+)
+def add(
+    name: str,
+    url: str | None,
+    module_path: str | None,
+    ref: str | None,
+    sha: str | None,
+    force: bool,
+    no_sync: bool,
+    pyproject: bool,
+) -> None:
+    """
+    Declare a vendored module, resolve its lock entry, and sync the checkout.
+
+    Exactly one of --ref or --sha is required. The entry is written to
+    [modules.NAME] in foxy-project.toml (created when absent), or to
+    [tool.foxy-project.modules.NAME] in pyproject.toml with --pyproject.
+    The lock entry is always resolved: refs through git ls-remote, shas copied
+    as-is. The checkout is materialized and appended to .gitignore unless
+    --no-sync. On any failure the config file and foxy-project.lock are
+    restored to their pre-command state.
+    """
+    root = _project_root()
+    if not url:
+        raise click.ClickException("--url is required")
+    if not module_path:
+        raise click.ClickException("--path is required")
+    if (ref is None) == (sha is None):
+        raise click.ClickException("exactly one of --ref or --sha is required")
+    selected = _load_modules()
+    config_file = config_writing.config_path(root, use_tool_name=pyproject)
+    existing_file = config_writing.find_entry_file(root, name)
+    if existing_file is not None:
+        if not force:
+            raise click.ClickException(
+                f"module {name!r} already exists in {existing_file};"
+                " re-run with --force to update it"
+            )
+        if existing_file != config_file:
+            hint = (
+                "--pyproject"
+                if existing_file.name == "pyproject.toml"
+                else "without --pyproject"
+            )
+            raise click.ClickException(
+                f"module {name!r} is declared in {existing_file};"
+                f" re-run with {hint} to update it in place"
+            )
+    target = root / Path(module_path)
+    for other in selected.values():
+        if other.name != name and other.path == target:
+            raise click.ClickException(
+                f"path {module_path} is already used by module {other.name!r}"
+            )
+    entry = config_writing.ModuleEntry(url=url, path=module_path, ref=ref, sha=sha)
+    lock_file = root / LOCK_FILE
+    config_snapshot = config_writing.snapshot(config_file)
+    lock_snapshot = config_writing.snapshot(lock_file)
+
+    def rollback(error: click.ClickException) -> NoReturn:
+        config_writing.restore(config_file, config_snapshot)
+        config_writing.restore(lock_file, lock_snapshot)
+        raise error
+
+    try:
+        config_writing.write_entry(root, name, entry, use_tool_name=pyproject)
+    except config_writing.ConfigWritingError as error:
+        rollback(click.ClickException(str(error)))
+    if ref is not None:
+        try:
+            locked_sha = workspace.resolve_ref(url, ref)
+        except WorkspaceError as error:
+            rollback(
+                click.ClickException(
+                    f"{error}; check the ref name, fix the configuration,"
+                    " and re-run foxy-project modules add"
+                )
+            )
+    elif sha is not None:
+        locked_sha = sha
+    else:  # pragma: no cover - rejected by the pre-flight check above
+        raise click.ClickException("exactly one of --ref or --sha is required")
+    try:
+        current = read_lock(root)
+    except ModuleConfigError as error:
+        rollback(
+            click.ClickException(
+                f"{error}; fix or remove {LOCK_FILE}, then re-run"
+                " foxy-project modules add"
+            )
+        )
+    shas = dict(current.shas)
+    shas[name] = locked_sha
+    write_lock(Lock(shas), root)
+    if not no_sync:
+        try:
+            workspace.materialize_checkout(url, locked_sha, target)
+            workspace.ensure_ignored(root, target)
+        except WorkspaceError as error:
+            rollback(
+                click.ClickException(
+                    f"{error}; fix the cause and re-run foxy-project modules add"
+                )
+            )
+    click.echo(f"added {name} to {config_file.name}")
+    click.echo(f"locked {name} at {locked_sha}")
+    if not no_sync:
+        click.echo(f"synced {module_path}")
+
+
+@modules.command(
+    name="remove",
+    help="Remove a module from the config and lock, keeping the checkout.",
+)
+@click.argument("name")
+@click.option(
+    "--delete-checkout",
+    is_flag=True,
+    default=False,
+    help="Also remove the checkout directory and its .gitignore line."
+    " Refuses a dirty checkout unless --force.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="With --delete-checkout, delete a dirty checkout as well.",
+)
+def remove(name: str, delete_checkout: bool, force: bool) -> None:
+    """
+    Delete the module entry from the config file and from foxy-project.lock.
+
+    The entry is searched across both config files. Without
+    --delete-checkout the checkout directory and its .gitignore line stay on
+    disk. --delete-checkout removes the directory and the .gitignore line,
+    refusing a dirty checkout unless --force. An unknown name exits 1.
+    """
+    root = _project_root()
+    if config_writing.find_entry_file(root, name) is None:
+        raise click.ClickException(f"no module {name!r} in the project configuration")
+    module = _load_modules()[name]
+    checkout = module.path
+    lock_file = root / LOCK_FILE
+    lock_present = lock_file.exists()
+    if lock_present:
+        try:
+            current_lock = read_lock(root)
+        except ModuleConfigError as error:
+            raise click.ClickException(
+                f"{error}; fix or remove {LOCK_FILE}, then re-run"
+                " foxy-project modules remove"
+            ) from error
+    else:
+        current_lock = None
+    if delete_checkout and checkout.exists():
+        try:
+            dirty = workspace.is_dirty(checkout)
+        except WorkspaceError:
+            dirty = False  # not a git checkout: nothing to protect
+        if dirty and not force:
+            raise click.ClickException(
+                f"refusing to delete the dirty checkout {checkout};"
+                " commit or stash the changes, or re-run with --force"
+            )
+    config_file = config_writing.remove_entry(root, name)
+    if config_file is None:  # pragma: no cover - the entry was located above
+        raise click.ClickException(f"no module {name!r} in the project configuration")
+    click.echo(f"removed {name} from {config_file.name}")
+    if current_lock is not None:
+        shas = dict(current_lock.shas)
+        shas.pop(name, None)
+        write_lock(Lock(shas), root)
+        click.echo(f"removed {name} from {LOCK_FILE}")
+    if delete_checkout:
+        if checkout.exists():
+            try:
+                shutil.rmtree(checkout, onexc=_clear_readonly)
+            except OSError as error:
+                raise click.ClickException(
+                    f"could not delete {checkout}: {error}"
+                ) from error
+            click.echo(f"deleted checkout {_display_path(root, checkout)}")
+        try:
+            workspace.remove_ignored(root, checkout)
+        except WorkspaceError as error:
+            click.echo(f"warning: {error}", err=True)
+    elif checkout.exists():
+        click.echo(
+            f"checkout kept at {_display_path(root, checkout)};"
+            " re-run with --delete-checkout to remove it"
+        )
 
 
 @modules.command(name="lock", help="Resolve config entries into foxy-project.lock.")

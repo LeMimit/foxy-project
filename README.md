@@ -166,6 +166,36 @@ The same entries can be declared under `[modules.<name>]` in `foxy-project.toml`
   Any failure exits 1; dirty working trees are warnings only. `--sync` materializes missing and drifted checkouts from the lock, then re-verifies — it never rewrites the lock.
 - `foxy-project modules list` prints a status table: name, ref or sha, path, and status (aligned, drifted, missing, dirty, lock stale, lock missing).
 
+### Adding and removing modules
+
+The two lifecycle commands are fully scriptable — every parameter is a flag or argument, there are no interactive prompts:
+
+- `foxy-project modules add NAME --url URL --path PATH (--ref REF | --sha SHA) [--force] [--no-sync] [--pyproject]` declares a module and brings it to a synced checkout:
+  - exactly one of `--ref` or `--sha` is required, validated before anything is written, together with a rejection of a `--path` already used by another module;
+  - the entry is written to `[modules.NAME]` in `foxy-project.toml` (the file is created when absent), or to `[tool.foxy-project.modules.NAME]` in `pyproject.toml` with `--pyproject`;
+  - the lock entry is always resolved into `foxy-project.lock` — refs through `git ls-remote` with annotated tags peeled, shas copied as-is — there is no flag to skip the lock;
+  - the checkout is materialized and appended to `.gitignore` unless `--no-sync`;
+  - an existing name exits 1; `--force` turns the command into a partial update: only the given flags overwrite fields, `--sha` clears a previous `ref` and `--ref` clears a previous `sha`, and the merged entry must still hold exactly one of ref/sha;
+  - on any failure (unknown ref, path collision, lock or sync error), the config file and `foxy-project.lock` are restored to their pre-command state byte for byte, and the command exits 1 naming the cause and a fix hint.
+- `foxy-project modules remove NAME [--delete-checkout] [--force]` deletes the config entry (searched across both config files) and its `foxy-project.lock` entry:
+  - the checkout directory and its `.gitignore` line stay on disk;
+  - `--delete-checkout` additionally removes the directory and the `.gitignore` line, refusing a dirty checkout unless `--force`;
+  - an unknown name exits 1.
+
+A full add → remove cycle:
+
+```console
+$ foxy-project modules add demo --url https://github.com/example/demo.git --path vendor/demo --ref v1.0.0
+added demo to foxy-project.toml
+locked demo at 65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b
+synced vendor/demo
+
+$ foxy-project modules remove demo --delete-checkout
+removed demo from foxy-project.toml
+removed demo from foxy-project.lock
+deleted checkout vendor/demo
+```
+
 ### Migrating from git submodules
 
 There is no migration command: remove the submodule manually (`git submodule deinit -f <path>`, `git rm <path>`, then clean up `.gitmodules` and the `.git/config` entries).
@@ -440,10 +470,12 @@ Options:
   --help  Show this message and exit.
 
 Commands:
-  check  Verify module checkouts against the lock file.
-  list   Show the status of each vendored module.
-  lock   Resolve config entries into foxy-project.lock.
-  sync   Materialize checkouts from foxy-project.lock.
+  add     Add or update a vendored module, then lock and sync it.
+  check   Verify module checkouts against the lock file.
+  list    Show the status of each vendored module.
+  lock    Resolve config entries into foxy-project.lock.
+  remove  Remove a module from the config and lock, keeping the checkout.
+  sync    Materialize checkouts from foxy-project.lock.
 ```
 
 ### foxy-project version
