@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Lock file model: resolved module SHAs, written as deterministic TOML."""
+"""Lock file model: resolved module ref SHAs, written as deterministic TOML."""
 
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ _HEADER = (
 
 @dataclass(frozen=True)
 class Lock:
-    """Resolved module checkouts: module name to commit sha."""
+    """Resolved module refs: (module name, ref name) to commit sha."""
 
-    shas: dict[str, str] = field(default_factory=dict)
+    shas: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _quote(value: str) -> str:
@@ -44,14 +44,20 @@ def _lock_from_data(data: dict[str, object], path: Path) -> Lock:
     sections = data.get("modules", {})
     if not isinstance(sections, dict):
         raise ModuleConfigError(f"{path}: [modules] must be a table of module tables")
-    shas: dict[str, str] = {}
+    shas: dict[tuple[str, str], str] = {}
     for name, entry in sections.items():
-        sha = entry.get("sha") if isinstance(entry, dict) else None
-        if not isinstance(sha, str) or not sha:
+        if not isinstance(entry, dict):
             raise ModuleConfigError(
-                f"{path}: lock entry {name!r} must define a non-empty 'sha'"
+                f"{path}: lock entry {name!r} must be a table of ref-name tables"
             )
-        shas[name] = sha
+        for ref_name, pin in entry.items():
+            sha = pin.get("sha") if isinstance(pin, dict) else None
+            if not isinstance(sha, str) or not sha:
+                raise ModuleConfigError(
+                    f"{path}: lock entry {name!r}.{ref_name} must be a table"
+                    " defining a non-empty 'sha'"
+                )
+            shas[(name, ref_name)] = sha
     return Lock(dict(sorted(shas.items())))
 
 
@@ -60,7 +66,8 @@ def read_lock(project_root: Path) -> Lock:
     Read ``foxy-project.lock`` from the project root.
 
     A missing lock file is not an error; it reads as an empty lock.
-    Malformed TOML or entries without a ``sha`` raise ModuleConfigError.
+    Malformed TOML, entries without a per-ref ``sha``, and the old
+    one-sha-per-module shape raise ModuleConfigError with the plain error.
     """
     path = project_root / LOCK_FILE
     try:
@@ -77,12 +84,14 @@ def write_lock(lock: Lock, project_root: Path) -> Path:
     """
     Write ``foxy-project.lock`` at the project root.
 
-    Emits deterministic sorted TOML: a generated-file header comment, then a
-    ``[modules.<name>]`` table with a ``sha`` string per module, sorted by name.
+    Emits deterministic sorted TOML: a generated-file header comment, then
+    a ``[modules.<name>.<ref-name>]`` table with a ``sha`` string per
+    resolved ref, sorted by module name then ref name.
     """
     chunks = [_HEADER]
-    for name in sorted(lock.shas):
-        chunks.append(f"\n[modules.{name}]\nsha = {_quote(lock.shas[name])}\n")
+    for name, ref_name in sorted(lock.shas):
+        sha = lock.shas[(name, ref_name)]
+        chunks.append(f"\n[modules.{name}.{ref_name}]\nsha = {_quote(sha)}\n")
     path = project_root / LOCK_FILE
     path.write_text("".join(chunks), encoding="utf-8")
     return path

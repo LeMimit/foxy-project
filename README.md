@@ -133,67 +133,115 @@ Then appends `.devN` where `N` is the distance between the current commit and th
 ## Modules
 
 `foxy-project` can vendor external git repositories into your project tree, as an alternative to git submodules.
-Each module is declared in the configuration with its remote `url`, a pin (`ref` or `sha`, exactly one of them), and the `path` of its checkout, resolved relative to the project root (absolute paths are accepted as-is).
+Each module is declared in the configuration with its remote `url`, the `path` of its checkout (resolved relative to the project root; absolute paths are accepted as-is), and one or more named refs, each naming exactly one git pin (`ref` or `sha`).
 `url` can also be a local filesystem path, which is handy for testing or for monorepo layouts.
+
+Named **groups** select one ref per module, so a project can switch whole sets of vendored modules between versions with one command while every checkout keeps its stable path.
 
 ### Configuration
 
+The modules section lives in a single file: `[tool.foxy-project.modules]` in `pyproject.toml` or `[modules]` in `foxy-project.toml`.
+Declaring it in both files is an error, and nothing merges across files.
+
 ```toml
-# pyproject.toml
-[tool.foxy-project.modules]
+# foxy-project.toml
+default-group = "release"
 
-[tool.foxy-project.modules.shared]
+[modules.shared]
 url = "https://github.com/example/shared.git"
-ref = "v1.2.3"              # a ref, resolved to the tip SHA at lock time
 path = "vendor/shared"
+refs = { v1 = { ref = "v1.2.3" }, pinned = { sha = "65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b" } }
 
-[tool.foxy-project.modules.pinned]
-url = "https://github.com/example/pinned.git"
-sha = "65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b"  # an exact commit
-path = "vendor/pinned"
+[modules.demo]
+url = "https://github.com/example/demo.git"
+path = "vendor/demo"
+refs = { v1 = { ref = "v0.1.0" } }
+
+[groups]
+release = { shared = "v1", demo = "v1" }
+dev = { shared = "pinned", demo = "v1" }
 ```
 
-The same entries can be declared under `[modules.<name>]` in `foxy-project.toml`.
+- Each module declares a `refs` table mapping a ref name to `{ ref = "..." }` or `{ sha = "..." }`: exactly one of the two per entry, and ref names are unique within a module.
+- Every group names every declared module exactly once; unknown module or ref names are errors, and group names are unique.
+  Ref and group names live in separate namespaces: the same name can be both.
+- `default-group` names an existing group, in the same file.
+- The configuration is validated on every read: `list`, `lock`, `sync`, and `check` all fail on an invalid configuration with an actionable message.
 
-### Locking and checkouts
+### Commands
 
-- `foxy-project modules lock [NAME]` resolves the config entries into `foxy-project.lock` (committed at the project root):
-  `ref` entries resolve through `git ls-remote` to the ref tip, peeling annotated tags; `sha` entries are copied as-is.
-  Without `NAME`, the whole lock is rewritten; with `NAME`, only that entry is updated and the rest is kept.
-- `foxy-project modules sync [NAME]` materializes the checkouts from the lock: a plain git clone, shallow first with a full-fetch fallback, detached at the locked SHA.
-  It never re-resolves refs, refuses to move a dirty checkout, errors on a missing or stale lock, and appends each materialized module path to `.gitignore`.
-- `foxy-project modules check [--sync]` verifies the full chain: the checkout exists, HEAD equals the lock SHA, the lock SHA equals the config SHA for `sha` entries, and the module path is not tracked by the parent git repository.
-  Any failure exits 1; dirty working trees are warnings only. `--sync` materializes missing and drifted checkouts from the lock, then re-verifies — it never rewrites the lock.
-- `foxy-project modules list` prints a status table: name, ref or sha, path, and status (aligned, drifted, missing, dirty, lock stale, lock missing).
+All nine commands are fully scriptable — every parameter is a flag or argument, there are no interactive prompts:
 
-### Adding and removing modules
+- `foxy-project modules add NAME --name REFNAME (--ref REF | --sha SHA) [--url URL] [--path PATH] [--pyproject]` declares or updates a module ref:
+  - `--url` and `--path` are required only when the module does not exist yet; when given for an existing module they must match the declaration;
+  - re-adding an existing ref name updates its pin in place;
+  - `add` never syncs: it writes the config, resolves the lock entry, and stops. On any failure, the config file and `foxy-project.lock` are restored byte for byte;
+  - the module is auto-added to every existing group with the new ref, printing every group touched; the first `add` creates a `default` group holding the new module and sets `default-group = "default"`.
+- `foxy-project modules add group GROUP --module NAME=REF [--module ...]` creates or replaces a group mapping; the mapping must name every declared module.
+- `foxy-project modules edit group GROUP --module NAME=REF [--module ...]` updates only the named modules and keeps the rest; the result must still cover every module, or the command fails and writes nothing.
+- `foxy-project modules remove NAME [--name REF] [--delete-checkout] [--force]`:
+  - `remove NAME --name REF` deletes one ref and its lock entries; it refuses while any group still names the ref, unless `--force` rewrites the groups to drop it, and refuses the module's last ref with a hint to run `remove NAME` instead;
+  - `remove NAME` deletes the whole module: drops it from every group and removes all its lock entries; the checkout stays unless `--delete-checkout`, which refuses a dirty checkout unless `--force`.
+- `foxy-project modules remove group GROUP` deletes one group; removing the default group transfers `default-group` to another group or clears it when no group remains.
+- `foxy-project modules lock [MODULE]` resolves the configured refs into `foxy-project.lock` (committed at the project root): ref pins resolve through `git ls-remote` to the ref tip, peeling annotated tags; sha pins are copied as-is.
+  Without `MODULE`, every ref of every module is rewritten; with `MODULE`, every ref of that module is resolved and the rest of the lock is kept.
+- `foxy-project modules sync [GROUP]` materializes the group's checkouts from the lock, in place: fetch and checkout at the locked sha of the ref the group selects, refusing a dirty checkout.
+  It never re-resolves refs, errors on a missing lock entry, and appends each module path to `.gitignore`.
+  Bare `sync` uses the selected group from the local state when present, else `default-group`; `sync GROUP` records GROUP in the local state first, then materializes.
+- `foxy-project modules check [--sync]` verifies the active selection only: for each module, the checkout exists, HEAD equals the locked sha of the ref the active selection uses, and the path is not tracked by the parent git repository.
+  Unused refs are not checked. Any failure exits 1; dirty working trees are warnings only. `--sync` materializes missing and drifted checkouts from that selection and never rewrites the lock.
+- `foxy-project modules list [--groups]` prints one row per module ref: name, ref name, git pin, path, and status (`locked` or `unlocked`).
+  The ref the active selection uses is marked with `*` and the selected group is named below the table. `--groups` prints every group's module-to-ref mapping and marks the selected group.
 
-The two lifecycle commands are fully scriptable — every parameter is a flag or argument, there are no interactive prompts:
+### Local state
 
-- `foxy-project modules add NAME --url URL --path PATH (--ref REF | --sha SHA) [--force] [--no-sync] [--pyproject]` declares a module and brings it to a synced checkout:
-  - exactly one of `--ref` or `--sha` is required, validated before anything is written, together with a rejection of a `--path` already used by another module;
-  - the entry is written to `[modules.NAME]` in `foxy-project.toml` (the file is created when absent), or to `[tool.foxy-project.modules.NAME]` in `pyproject.toml` with `--pyproject`;
-  - the lock entry is always resolved into `foxy-project.lock` — refs through `git ls-remote` with annotated tags peeled, shas copied as-is — there is no flag to skip the lock;
-  - the checkout is materialized and appended to `.gitignore` unless `--no-sync`;
-  - an existing name exits 1; `--force` turns the command into a partial update: only the given flags overwrite fields, `--sha` clears a previous `ref` and `--ref` clears a previous `sha`, and the merged entry must still hold exactly one of ref/sha;
-  - on any failure (unknown ref, path collision, lock or sync error), the config file and `foxy-project.lock` are restored to their pre-command state byte for byte, and the command exits 1 naming the cause and a fix hint.
-- `foxy-project modules remove NAME [--delete-checkout] [--force]` deletes the config entry (searched across both config files) and its `foxy-project.lock` entry:
-  - the checkout directory and its `.gitignore` line stay on disk;
-  - `--delete-checkout` additionally removes the directory and the `.gitignore` line, refusing a dirty checkout unless `--force`;
-  - an unknown name exits 1.
+The selected group lives in `.git/foxy-project.toml` as `group = "<name>"`, and is never committed.
+A state file naming a group that no longer exists or no longer validates fails with a hint naming a valid group.
+A project without a `.git` directory fails with a fix hint.
 
-A full add → remove cycle:
+### A full cycle
+
+Add → group → sync → switch → remove:
 
 ```console
-$ foxy-project modules add demo --url https://github.com/example/demo.git --path vendor/demo --ref v1.0.0
-added demo to foxy-project.toml
-locked demo at 65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b
-synced vendor/demo
+$ foxy-project modules add demo --name stable --ref v1.0.0 --url https://github.com/example/demo.git --path vendor/demo
+added module demo to foxy-project.toml
+created group 'default' with demo = stable
+set default-group = 'default'
+locked demo.stable at 04cf4426d18cbc35e89bb78dffa1d701718e0329
 
-$ foxy-project modules remove demo --delete-checkout
+$ foxy-project modules add demo --name edge --ref v0.2.0 --url https://github.com/example/demo.git --path vendor/demo
+updated ref demo.edge in foxy-project.toml
+group 'default' now pins demo to 'edge'
+locked demo.edge at 9ba2741fb6ccd2e34afb9b9f71c38a4b95a19cec
+
+$ foxy-project modules add group release --module demo=stable
+added group 'release' with demo = stable
+
+$ foxy-project modules sync
+synced demo (edge)
+
+$ foxy-project modules sync release
+synced demo (stable)
+
+$ foxy-project modules list
+name    ref      pin         path           status
+demo    *stable  ref v1.0.0  vendor/demo    locked
+demo    edge     ref v0.2.0  vendor/demo    locked
+selected group: release
+
+$ foxy-project modules list --groups
+group 'default': demo = edge
+group 'release' (selected): demo = stable
+
+$ foxy-project modules check
+group 'release': all 1 checkout(s) aligned
+
+$ foxy-project modules remove demo
 removed demo from foxy-project.toml
+removed demo from groups default, release
 removed demo from foxy-project.lock
-deleted checkout vendor/demo
+checkout kept at vendor/demo; re-run with --delete-checkout to remove it
 ```
 
 ### Migrating from git submodules
@@ -470,12 +518,93 @@ Options:
   --help  Show this message and exit.
 
 Commands:
-  add     Add or update a vendored module, then lock and sync it.
-  check   Verify module checkouts against the lock file.
-  list    Show the status of each vendored module.
-  lock    Resolve config entries into foxy-project.lock.
-  remove  Remove a module from the config and lock, keeping the checkout.
-  sync    Materialize checkouts from foxy-project.lock.
+  add     Add or update a module ref, or a group with 'add group GROUP'.
+  check   Verify the active selection against the lock file.
+  edit    Edit group mappings.
+  list    Show each module ref, or every group mapping with --groups.
+  lock    Resolve config refs into foxy-project.lock.
+  remove  Remove a module, one of its refs, or a group with 'remove group...
+  sync    Materialize checkouts for the selected or named group.
+```
+
+The subcommand help:
+
+```console
+$ foxy-project modules add --help
+Usage: foxy-project modules add [OPTIONS] NAME [GROUP]
+
+  Add or update a module ref, or a group with 'add group GROUP'.
+
+Options:
+  --name TEXT        Name of the ref pin to add or update.
+  --ref TEXT         Git ref to lock; resolved through git ls-remote.
+  --sha TEXT         Commit sha to lock; copied as-is.
+  --url TEXT         Git repository url of the module.
+  --path TEXT        Checkout path, relative to the project root.
+  --module NAME=REF  One module-to-ref entry of the group; repeatable. Only
+                     used with 'add group GROUP'.
+  --pyproject        Write [tool.foxy-project.modules.NAME] in pyproject.toml
+                     instead of [modules.NAME] in foxy-project.toml.
+  --help             Show this message and exit.
+
+$ foxy-project modules edit group --help
+Usage: foxy-project modules edit group [OPTIONS] GROUP
+
+  Edit one group's module-to-ref mapping.
+
+Options:
+  --module NAME=REF  One module-to-ref entry to update; repeatable. The result
+                     must still name every declared module.  [required]
+  --help             Show this message and exit.
+
+$ foxy-project modules remove --help
+Usage: foxy-project modules remove [OPTIONS] NAME [GROUP]
+
+  Remove a module, one of its refs, or a group with 'remove group GROUP'.
+
+Options:
+  --name TEXT        Remove only this ref of the module.
+  --delete-checkout  Also remove the checkout directory and its .gitignore
+                     line. Refuses a dirty checkout unless --force.
+  --force            With --name REF, rewrite the groups that name the ref;
+                     with --delete-checkout, delete a dirty checkout as well.
+  --help             Show this message and exit.
+
+$ foxy-project modules lock --help
+Usage: foxy-project modules lock [OPTIONS] [NAME]
+
+  Resolve config refs into foxy-project.lock.
+
+Options:
+  --help  Show this message and exit.
+
+$ foxy-project modules sync --help
+Usage: foxy-project modules sync [OPTIONS] [GROUP]
+
+  Materialize checkouts for the selected or named group.
+
+Options:
+  --help  Show this message and exit.
+
+$ foxy-project modules check --help
+Usage: foxy-project modules check [OPTIONS]
+
+  Verify the active selection against the lock file.
+
+Options:
+  --sync  Materialize missing and drifted checkouts from the selection. Never
+          rewrites the lock file.
+  --help  Show this message and exit.
+
+$ foxy-project modules list --help
+Usage: foxy-project modules list [OPTIONS]
+
+  Show each module ref, or every group mapping with --groups.
+
+Options:
+  --groups  Print every group's module-to-ref mapping and mark the selected
+            group.
+  --help    Show this message and exit.
 ```
 
 ### foxy-project version

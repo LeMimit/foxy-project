@@ -9,7 +9,6 @@ import subprocess
 
 from pathlib import Path
 from subprocess import CompletedProcess
-from tomllib import loads as load_toml
 
 import pytest
 
@@ -17,6 +16,8 @@ from click.testing import CliRunner
 
 from foxy_project.__main__ import cli as main
 from foxy_project.modules import workspace
+from foxy_project.modules.config import Ref
+from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.workspace import WorkspaceError
@@ -245,16 +246,43 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _write_modules_config(root: Path, modules: dict[str, dict[str, str]]) -> None:
-    lines = ["[tool.foxy-project.modules]"]
-    for name, entry in modules.items():
+# A ('ref' | 'sha', pin value) pair.
+type RefPin = tuple[str, str]
+
+# A module declaration: (url, path, refs by name).
+type ModuleSpec = tuple[str, str, dict[str, RefPin]]
+
+
+def _write_modules_config(
+    root: Path,
+    modules: dict[str, ModuleSpec],
+    *,
+    groups: dict[str, dict[str, str]] | None = None,
+    default_group: str | None = None,
+) -> None:
+    """Write a pyproject.toml with [tool.foxy-project] modules, groups, default-group."""
+    lines = ["[tool.foxy-project]"]
+    if default_group is not None:
+        lines.append(f'default-group = "{default_group}"')
+    lines.append("[tool.foxy-project.modules]")
+    for name, (url, path, refs) in modules.items():
         lines.append(f"\n[tool.foxy-project.modules.{name}]")
-        for key, value in entry.items():
-            lines.append(f'{key} = "{value.replace(chr(92), "/")}"')
+        lines.append(f'url = "{url.replace(chr(92), "/")}"')
+        lines.append(f'path = "{path}"')
+        lines.append(f"\n[tool.foxy-project.modules.{name}.refs]")
+        for ref_name, (kind, value) in refs.items():
+            lines.append(f'{ref_name} = {{ {kind} = "{value}" }}')
+    if groups:
+        lines.append("\n[tool.foxy-project.groups]")
+        for group, mapping in groups.items():
+            entries = ", ".join(
+                f'{module} = "{ref}"' for module, ref in mapping.items()
+            )
+            lines.append(f"{group} = {{ {entries} }}")
     (root / "pyproject.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def test_lock_writes_lock_from_ref_and_sha_configs(
+def test_lock_resolves_ref_and_sha_pins(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
@@ -262,22 +290,25 @@ def test_lock_writes_lock_from_ref_and_sha_configs(
     _write_modules_config(
         project,
         {
-            "tagged": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/tagged"},
-            "pinned": {
-                "url": str(bare),
-                "sha": str(remote["second"]),
-                "path": "vendor/pinned",
-            },
+            "tagged": (str(bare), "vendor/tagged", {"v1": ("ref", "v1.0.0")}),
+            "pinned": (
+                str(bare),
+                "vendor/pinned",
+                {"head": ("sha", str(remote["second"]))},
+            ),
         },
     )
     result = runner.invoke(main, ["modules", "lock"])
     assert result.exit_code == 0, result.stderr
     lock = read_lock(project)
-    assert lock.shas == {"tagged": remote["first"], "pinned": remote["second"]}
+    assert lock.shas == {
+        ("tagged", "v1"): remote["first"],
+        ("pinned", "head"): remote["second"],
+    }
     assert (project / LOCK_FILE).exists()
 
 
-def test_lock_name_updates_one_entry_and_keeps_the_rest(
+def test_lock_resolves_every_ref_of_a_module(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
@@ -285,434 +316,230 @@ def test_lock_name_updates_one_entry_and_keeps_the_rest(
     _write_modules_config(
         project,
         {
-            "one": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/one"},
-            "two": {"url": str(bare), "ref": "v0.2.0", "path": "vendor/two"},
+            "multi": (
+                str(bare),
+                "vendor/multi",
+                {"one": ("ref", "v1.0.0"), "two": ("ref", "v0.2.0")},
+            )
+        },
+    )
+    result = runner.invoke(main, ["modules", "lock"])
+    assert result.exit_code == 0, result.stderr
+    assert read_lock(project).shas == {
+        ("multi", "one"): remote["first"],
+        ("multi", "two"): remote["second"],
+    }
+
+
+def test_lock_name_updates_one_module_and_keeps_the_rest(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "one": (str(bare), "vendor/one", {"v1": ("ref", "v1.0.0")}),
+            "two": (str(bare), "vendor/two", {"v1": ("ref", "v0.2.0")}),
         },
     )
     result = runner.invoke(main, ["modules", "lock", "one"])
     assert result.exit_code == 0, result.stderr
-    assert read_lock(project).shas == {"one": remote["first"]}
+    assert read_lock(project).shas == {("one", "v1"): remote["first"]}
     result = runner.invoke(main, ["modules", "lock", "two"])
     assert result.exit_code == 0, result.stderr
-    assert read_lock(project).shas == {"one": remote["first"], "two": remote["second"]}
+    assert read_lock(project).shas == {
+        ("one", "v1"): remote["first"],
+        ("two", "v1"): remote["second"],
+    }
+
+
+def test_lock_name_drops_stale_refs_of_the_module_and_keeps_other_modules(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"mod": (str(bare), "vendor/mod", {"one": ("ref", "v1.0.0")})},
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    (project / LOCK_FILE).write_text(
+        f'[modules.mod.stale]\nsha = "{remote["second"]}"\n\n'
+        f'[modules.other.keep]\nsha = "{remote["first"]}"\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(main, ["modules", "lock", "mod"])
+    assert result.exit_code == 0, result.stderr
+    assert read_lock(project).shas == {
+        ("mod", "one"): remote["first"],
+        ("other", "keep"): remote["first"],
+    }
 
 
 def test_lock_unknown_name_exits_1(runner: CliRunner, project: Path) -> None:
     _write_modules_config(
         project,
-        {
-            "one": {
-                "url": "https://example.com/one.git",
-                "ref": "v1",
-                "path": "vendor/one",
-            }
-        },
+        {"one": ("https://example.com/one.git", "vendor/one", {"v1": ("ref", "v1")})},
     )
     result = runner.invoke(main, ["modules", "lock", "nope"])
     assert result.exit_code == 1
 
 
-def test_sync_creates_checkout_and_appends_gitignore(
+def test_add_new_module_writes_config_lock_and_default_group(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "sync"])
     assert result.exit_code == 0, result.stderr
-    checkout = project / "vendor" / "mod"
-    assert head_sha(checkout) == remote["first"]
-    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/mod/\n"
+    config = read_modules(project)
+    assert config.default_group == "default"
+    assert config.groups == {"default": {"shared": "v1"}}
+    assert config.modules["shared"].refs == {"v1": Ref(ref="v1.0.0")}
+    # the default target is foxy-project.toml, never both files
+    assert (project / "foxy-project.toml").exists()
+    assert not (project / "pyproject.toml").exists()
+    assert read_lock(project).shas == {("shared", "v1"): remote["first"]}
+    # add never syncs: no checkout, no .gitignore line, no recorded state
+    assert not (project / "vendor" / "shared").exists()
+    assert not (project / ".gitignore").exists()
+    assert not (project / ".git" / "foxy-project.toml").exists()
+    assert "added module shared" in result.output
+    assert "created group 'default' with shared = v1" in result.output
+    assert "locked shared.v1" in result.output
 
 
-def test_sync_missing_lock_exits_1_with_lock_first_message(
+def test_add_re_adds_changed_pin_in_place_and_updates_every_group(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
-    )
-    result = runner.invoke(main, ["modules", "sync"])
-    assert result.exit_code == 1
-    assert "run foxy-project modules lock first" in result.stderr
-
-
-def test_sync_stale_lock_exits_1_naming_the_module(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "sha": str(remote["second"]), "path": "vendor/mod"}},
-    )
-    # the lock still pins the older sha
-    (project / LOCK_FILE).write_text(
-        f'[modules.mod]\nsha = "{remote["first"]}"\n', encoding="utf-8"
-    )
-    result = runner.invoke(main, ["modules", "sync"])
-    assert result.exit_code == 1
-    assert "mod" in result.stderr
-    assert "modules lock" in result.stderr
-
-
-def test_check_aligned_exits_0(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
-    )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "check"])
-    assert result.exit_code == 0, result.stderr
-
-
-def test_check_detects_drift_and_sync_flag_restores_without_touching_lock(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
-    )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0
-    checkout = project / "vendor" / "mod"
-    # the checkout is shallow at the locked sha; fetch history so the drift
-    # target is present, then move it by hand
-    _git(["fetch", "origin"], checkout)
-    _git(["checkout", "--detach", str(remote["second"])], checkout)
-    result = runner.invoke(main, ["modules", "check"])
-    assert result.exit_code == 1
-    lock_before = (project / LOCK_FILE).read_bytes()
-    result = runner.invoke(main, ["modules", "check", "--sync"])
-    assert result.exit_code == 0, result.stderr
-    assert head_sha(checkout) == remote["first"]
-    assert (project / LOCK_FILE).read_bytes() == lock_before
-
-
-def test_check_dirty_checkout_warns_and_exits_0(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
-    )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0
-    (project / "vendor" / "mod" / "file.txt").write_text("local edit", encoding="utf-8")
-    result = runner.invoke(main, ["modules", "check"])
-    assert result.exit_code == 0, result.stderr
-    assert "warning" in result.stderr
-
-
-def test_check_tracked_module_path_exits_1(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    _write_modules_config(
-        project,
-        {"mod": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/mod"}},
-    )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0
-    _git(["add", "-f", "vendor/mod"], project)
-    result = runner.invoke(main, ["modules", "check"])
-    assert result.exit_code == 1
-    assert "tracked" in result.stderr
-
-
-def test_list_shows_aligned_drifted_and_missing_statuses(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
+    url = str(bare).replace(chr(92), "/")
     _write_modules_config(
         project,
         {
-            "aligned": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/aligned"},
-            "absent": {"url": str(bare), "ref": "v0.2.0", "path": "vendor/absent"},
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v0.2.0"), "v2": ("ref", "v1.0.0")},
+            )
         },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v1"}},
+        default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync", "aligned"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "list"])
-    assert result.exit_code == 0, result.stderr
-    assert "aligned" in result.output
-    assert "missing" in result.output
-    # now drift the second checkout instead of leaving it missing
-    assert runner.invoke(main, ["modules", "sync", "absent"]).exit_code == 0
-    _git(
-        ["fetch", "--depth", "1", "origin", str(remote["first"])],
-        project / "vendor" / "absent",
-    )
-    _git(
-        ["checkout", "--detach", str(remote["first"])],
-        project / "vendor" / "absent",
-    )
-    result = runner.invoke(main, ["modules", "list"])
-    assert "drifted" in result.output
-
-
-def test_add_writes_config_lock_and_checkout(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
+    # re-adding the existing ref name v1 updates its pin in place
     result = runner.invoke(
         main,
         [
             "modules",
             "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
+            "shared",
+            "--name",
+            "v1",
             "--ref",
             "v1.0.0",
+            "--url",
+            url,
+            "--path",
+            "vendor/shared",
         ],
     )
     assert result.exit_code == 0, result.stderr
-    config = (project / "foxy-project.toml").read_text(encoding="utf-8")
-    data = load_toml(config)
-    assert data["modules"]["mod"] == {
-        "url": str(bare),
-        "path": "vendor/mod",
-        "ref": "v1.0.0",
-    }
-    assert read_lock(project).shas == {"mod": remote["first"]}
-    checkout = project / "vendor" / "mod"
-    assert head_sha(checkout) == remote["first"]
-    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/mod/\n"
-
-
-def test_add_no_sync_writes_config_and_lock_without_checkout(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
+    config = read_modules(project)
+    assert config.modules["shared"].refs["v1"] == Ref(ref="v1.0.0")
+    assert config.modules["shared"].refs["v2"] == Ref(ref="v1.0.0")
+    assert config.groups == {"release": {"shared": "v1"}, "dev": {"shared": "v1"}}
+    # adding a new ref repoints every existing group at it, printing each group
     result = runner.invoke(
         main,
         [
             "modules",
             "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--sha",
-            str(remote["second"]),
-            "--no-sync",
-        ],
-    )
-    assert result.exit_code == 0, result.stderr
-    assert read_lock(project).shas == {"mod": remote["second"]}
-    assert not (project / "vendor" / "mod").exists()
-    assert not (project / ".gitignore").exists()
-
-
-def test_add_pyproject_preserves_existing_content_and_comments(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    pyproject = project / "pyproject.toml"
-    pyproject.write_text(
-        '# leading comment\n[project]\nname = "demo"  # trailing\n'
-        "\n[tool.ruff]\nline-length = 100\n",
-        encoding="utf-8",
-    )
-    result = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
+            "shared",
+            "--name",
+            "v3",
             "--ref",
             "v0.2.0",
-            "--pyproject",
-            "--no-sync",
+            "--url",
+            url,
+            "--path",
+            "vendor/shared",
         ],
     )
     assert result.exit_code == 0, result.stderr
-    text = pyproject.read_text(encoding="utf-8")
-    assert "# leading comment" in text
-    assert 'name = "demo"  # trailing' in text
-    assert "line-length = 100" in text
-    data = load_toml(text)
-    assert data["tool"]["foxy-project"]["modules"]["mod"] == {
-        "url": str(bare),
-        "path": "vendor/mod",
-        "ref": "v0.2.0",
+    config = read_modules(project)
+    assert config.modules["shared"].refs["v3"] == Ref(ref="v0.2.0")
+    assert config.groups == {"release": {"shared": "v3"}, "dev": {"shared": "v3"}}
+    assert "group 'dev' now pins shared to 'v3'" in result.output
+    assert "group 'release' now pins shared to 'v3'" in result.output
+    assert read_lock(project).shas == {
+        ("shared", "v1"): remote["first"],
+        ("shared", "v3"): remote["second"],
     }
-    assert not (project / "foxy-project.toml").exists()
 
 
-def test_add_existing_name_needs_force_then_updates_partially(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    first = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--ref",
-            "v1.0.0",
-            "--no-sync",
-        ],
-    )
-    assert first.exit_code == 0, first.stderr
-    again = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--ref",
-            "v0.2.0",
-            "--no-sync",
-        ],
-    )
-    assert again.exit_code == 1
-    assert "--force" in again.stderr
-    # partial update: --sha overwrites and clears the previous ref
-    updated = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--sha",
-            str(remote["second"]),
-            "--force",
-            "--no-sync",
-        ],
-    )
-    assert updated.exit_code == 0, updated.stderr
-    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
-    assert data["modules"]["mod"] == {
-        "url": str(bare),
-        "path": "vendor/mod",
-        "sha": str(remote["second"]),
-    }
-    assert read_lock(project).shas == {"mod": remote["second"]}
-
-
-def test_add_rejects_both_ref_and_sha_exiting_1_without_writing(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    result = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--ref",
-            "v1.0.0",
-            "--sha",
-            str(remote["second"]),
-        ],
-    )
-    assert result.exit_code == 1
-    assert not (project / "foxy-project.toml").exists()
-    assert not (project / LOCK_FILE).exists()
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        ["modules", "add", "mod", "--ref", "v1.0.0"],
-        ["modules", "add", "mod", "--url", "https://example.com/x.git"],
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            "https://example.com/x.git",
-            "--path",
-            "vendor/mod",
-        ],
-    ],
-)
-def test_add_missing_required_flags_exits_1_without_writing(
-    runner: CliRunner, project: Path, flags: list[str]
-) -> None:
-    result = runner.invoke(main, flags)
-    assert result.exit_code == 1
-    assert not (project / "foxy-project.toml").exists()
-    assert not (project / LOCK_FILE).exists()
-
-
-def test_add_path_collision_exits_1_writing_nothing(
+def test_add_url_and_path_must_match_the_existing_module(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
     _write_modules_config(
         project,
-        {"one": {"url": str(bare), "ref": "v1.0.0", "path": "vendor/one"}},
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
     )
-    before = (project / "pyproject.toml").read_bytes()
+    config_before = (project / "pyproject.toml").read_bytes()
     result = runner.invoke(
         main,
         [
             "modules",
             "add",
-            "two",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/one",
+            "shared",
+            "--name",
+            "v2",
             "--ref",
             "v0.2.0",
+            "--url",
+            "https://example.com/other.git",
         ],
     )
     assert result.exit_code == 1
-    assert "vendor/one" in result.stderr
-    assert "one" in result.stderr
-    assert (project / "pyproject.toml").read_bytes() == before
-    assert not (project / "foxy-project.toml").exists()
+    assert "--url" in result.stderr
+    assert "does not match" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v2",
+            "--ref",
+            "v0.2.0",
+            "--path",
+            "vendor/other",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "--path" in result.stderr
+    assert "does not match" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
     assert not (project / LOCK_FILE).exists()
 
 
@@ -721,215 +548,757 @@ def test_add_unknown_ref_rolls_back_config_and_lock_byte_identical(
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    (project / "foxy-project.toml").write_text(
-        '# keep me\n[modules.existing]\nurl = "https://example.com/existing.git"\n'
-        'ref = "main"\npath = "vendor/existing"\n',
-        encoding="utf-8",
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
     )
-    (project / LOCK_FILE).write_text(
-        f'[modules.existing]\nsha = "{remote["first"]}"\n', encoding="utf-8"
-    )
-    config_before = (project / "foxy-project.toml").read_bytes()
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    config_before = (project / "pyproject.toml").read_bytes()
     lock_before = (project / LOCK_FILE).read_bytes()
     result = runner.invoke(
         main,
         [
             "modules",
             "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
+            "shared",
+            "--name",
+            "v9",
             "--ref",
-            "no-such-ref",
+            "v9.9.9",
+            "--url",
+            str(bare).replace(chr(92), "/"),
+            "--path",
+            "vendor/shared",
         ],
     )
     assert result.exit_code == 1
-    assert "no-such-ref" in result.stderr
-    assert "check the ref name" in result.stderr
-    assert (project / "foxy-project.toml").read_bytes() == config_before
+    assert "v9.9.9" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
     assert (project / LOCK_FILE).read_bytes() == lock_before
 
 
-def test_remove_deletes_config_and_lock_entries_and_keeps_checkout(
+def test_add_failure_on_a_new_module_removes_the_created_files(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    added = runner.invoke(
+    result = runner.invoke(
         main,
         [
             "modules",
             "add",
-            "mod",
+            "fresh",
+            "--name",
+            "v1",
+            "--ref",
+            "v9.9.9",
             "--url",
             str(bare),
             "--path",
-            "vendor/mod",
-            "--ref",
-            "v1.0.0",
+            "vendor/fresh",
         ],
     )
-    assert added.exit_code == 0, added.stderr
-    result = runner.invoke(main, ["modules", "remove", "mod"])
+    assert result.exit_code == 1
+    assert not (project / "foxy-project.toml").exists()
+    assert not (project / LOCK_FILE).exists()
+
+
+def test_add_validates_name_and_pin_options(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "--name REFNAME" in result.stderr
+    result = runner.invoke(main, ["modules", "add", "shared", "--name", "v1"])
+    assert result.exit_code == 1
+    assert "exactly one of --ref or --sha" in result.stderr
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--sha",
+            str(remote["first"]),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "exactly one of --ref or --sha" in result.stderr
+    result = runner.invoke(
+        main, ["modules", "add", "shared", "--name", "v1", "--ref", "v1.0.0"]
+    )
+    assert result.exit_code == 1
+    assert "--url and --path are required" in result.stderr
+
+
+def test_add_pyproject_flag_targets_pyproject_and_keeps_one_file(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--pyproject",
+        ],
+    )
     assert result.exit_code == 0, result.stderr
-    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
-    assert "mod" not in data.get("modules", {})
-    assert read_lock(project).shas == {}
-    # the checkout and its .gitignore line stay on disk
-    checkout = project / "vendor" / "mod"
-    assert head_sha(checkout) == remote["first"]
-    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/mod/\n"
+    assert (project / "pyproject.toml").exists()
+    assert not (project / "foxy-project.toml").exists()
+    assert read_modules(project).default_group == "default"
+    # without --pyproject the existing section is updated in place, not split
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v2",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert not (project / "foxy-project.toml").exists()
+    config = read_modules(project)
+    assert set(config.modules["shared"].refs) == {"v1", "v2"}
+    assert config.groups["default"] == {"shared": "v2"}
+
+
+def test_add_refuses_splitting_the_modules_section_across_files(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    (project / "foxy-project.toml").write_text(
+        "[modules.shared]\n"
+        f'url = "{str(bare).replace(chr(92), "/")}"\n'
+        'path = "vendor/shared"\n'
+        "\n"
+        "[modules.shared.refs]\n"
+        'v1 = { ref = "v1.0.0" }\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v2",
+            "--ref",
+            "v0.2.0",
+            "--pyproject",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "split it across files" in result.stderr
+    assert not (project / "pyproject.toml").exists()
+
+
+def test_add_group_creates_and_replaces_the_mapping(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")}),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+    )
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "group",
+            "release",
+            "--module",
+            "shared=v1",
+            "--module",
+            "other=v1",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert read_modules(project).groups == {"release": {"shared": "v1", "other": "v1"}}
+    # re-adding the same group name replaces the mapping wholesale
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "group",
+            "release",
+            "--module",
+            "shared=v1",
+            "--module",
+            "other=v1",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert "replaced group 'release'" in result.output
+    # a partial mapping fails: the group must name every module
+    config_before = (project / "pyproject.toml").read_bytes()
+    result = runner.invoke(
+        main, ["modules", "add", "group", "dev", "--module", "shared=v1"]
+    )
+    assert result.exit_code == 1
+    assert "must name every module" in result.stderr
+    assert "other" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    # unknown module and unknown ref names are rejected
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "group",
+            "dev",
+            "--module",
+            "nope=v1",
+            "--module",
+            "other=v1",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "unknown module 'nope'" in result.stderr
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "group",
+            "dev",
+            "--module",
+            "shared=v9",
+            "--module",
+            "other=v1",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "has no ref 'v9'" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+
+
+def test_edit_group_updates_only_the_named_modules(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            ),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+        groups={
+            "release": {"shared": "v1", "other": "v1"},
+            "dev": {"shared": "v1", "other": "v1"},
+        },
+        default_group="release",
+    )
+    result = runner.invoke(
+        main, ["modules", "edit", "group", "release", "--module", "shared=v2"]
+    )
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    # only the named module changes; the rest of the mapping and other groups stay
+    assert config.groups["release"] == {"shared": "v2", "other": "v1"}
+    assert config.groups["dev"] == {"shared": "v1", "other": "v1"}
+    assert "edited group 'release': shared = v2" in result.output
+    config_before = (project / "pyproject.toml").read_bytes()
+    result = runner.invoke(
+        main, ["modules", "edit", "group", "release", "--module", "nope=v1"]
+    )
+    assert result.exit_code == 1
+    assert "unknown module 'nope'" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    result = runner.invoke(
+        main, ["modules", "edit", "group", "release", "--module", "shared=v9"]
+    )
+    assert result.exit_code == 1
+    assert "has no ref 'v9'" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    result = runner.invoke(
+        main, ["modules", "edit", "group", "nope", "--module", "shared=v1"]
+    )
+    assert result.exit_code == 1
+    assert "no group 'nope'" in result.stderr
+    assert "valid groups: dev, release" in result.stderr
+
+
+def test_remove_ref_refusals_force_and_last_ref(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "multi": (
+                str(bare),
+                "vendor/multi",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            ),
+            "single": (str(bare), "vendor/single", {"only": ("ref", "v1.0.0")}),
+        },
+        groups={"release": {"multi": "v1", "single": "only"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    config_before = (project / "pyproject.toml").read_bytes()
+    # a ref still named by a group is refused
+    result = runner.invoke(main, ["modules", "remove", "multi", "--name", "v1"])
+    assert result.exit_code == 1
+    assert "still name multi.v1" in result.stderr
+    assert "--force" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    # --delete-checkout does not apply to a single ref
+    result = runner.invoke(
+        main, ["modules", "remove", "multi", "--name", "v1", "--delete-checkout"]
+    )
+    assert result.exit_code == 1
+    assert "single ref" in result.stderr
+    # an unknown ref is refused, naming the valid ones
+    result = runner.invoke(main, ["modules", "remove", "multi", "--name", "v9"])
+    assert result.exit_code == 1
+    assert "has no ref 'v9'" in result.stderr
+    # the last ref is refused with a hint to remove the whole module
+    result = runner.invoke(main, ["modules", "remove", "single", "--name", "only"])
+    assert result.exit_code == 1
+    assert "last ref" in result.stderr
+    assert "modules remove single" in result.stderr
+    # --force rewrites the groups naming the ref and drops its lock entry
+    result = runner.invoke(
+        main, ["modules", "remove", "multi", "--name", "v1", "--force"]
+    )
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    assert set(config.modules["multi"].refs) == {"v2"}
+    assert config.groups["release"] == {"multi": "v2", "single": "only"}
+    assert "rewritten from 'v1' to 'v2'" in result.output
+    assert read_lock(project).shas == {
+        ("multi", "v2"): remote["second"],
+        ("single", "only"): remote["first"],
+    }
+
+
+def test_remove_module_drops_it_from_every_group_and_keeps_the_checkout(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")}),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+        groups={
+            "release": {"shared": "v1", "other": "v1"},
+            "dev": {"shared": "v1", "other": "v1"},
+        },
+        default_group="release",
+    )
+    checkout = project / "vendor" / "shared"
+    checkout.mkdir(parents=True)
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "remove", "shared"])
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    assert "shared" not in config.modules
+    assert config.groups == {"release": {"other": "v1"}, "dev": {"other": "v1"}}
+    assert "removed shared from groups dev, release" in result.output
+    assert read_lock(project).shas == {("other", "v1"): remote["second"]}
+    assert checkout.exists()
     assert "checkout kept" in result.output
 
 
-def test_remove_entry_declared_in_pyproject(
+def test_remove_module_delete_checkout_and_dirty_refusal(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    pyproject = project / "pyproject.toml"
-    pyproject.write_text(
-        '# leading comment\n[project]\nname = "demo"\n', encoding="utf-8"
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
     )
-    added = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--sha",
-            str(remote["second"]),
-            "--pyproject",
-            "--no-sync",
-        ],
-    )
-    assert added.exit_code == 0, added.stderr
-    result = runner.invoke(main, ["modules", "remove", "mod"])
-    assert result.exit_code == 0, result.stderr
-    text = pyproject.read_text(encoding="utf-8")
-    assert "# leading comment" in text
-    assert 'name = "demo"' in text
-    assert "mod" not in (
-        load_toml(text).get("tool", {}).get("foxy-project", {}).get("modules", {})
-    )
-    assert read_lock(project).shas == {}
-
-
-def test_remove_unknown_name_exits_1(runner: CliRunner, project: Path) -> None:
-    result = runner.invoke(main, ["modules", "remove", "nope"])
-    assert result.exit_code == 1
-    assert "no module 'nope' in the project configuration" in result.stderr
-
-
-def test_remove_delete_checkout_removes_directory_and_gitignore_line(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    # a similar path must not be over-removed
-    (project / ".gitignore").write_text("target/\nvendor/modx/\n", encoding="utf-8")
-    added = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--ref",
-            "v1.0.0",
-        ],
-    )
-    assert added.exit_code == 0, added.stderr
-    result = runner.invoke(main, ["modules", "remove", "mod", "--delete-checkout"])
-    assert result.exit_code == 0, result.stderr
-    assert not (project / "vendor" / "mod").exists()
-    assert (project / ".gitignore").read_text(
-        encoding="utf-8"
-    ) == "target/\nvendor/modx/\n"
-    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
-    assert "mod" not in data.get("modules", {})
-    assert read_lock(project).shas == {}
-
-
-def test_remove_delete_checkout_refuses_dirty_then_force_deletes(
-    runner: CliRunner, project: Path, remote: dict[str, object]
-) -> None:
-    bare = remote["bare"]
-    assert isinstance(bare, Path)
-    added = runner.invoke(
-        main,
-        [
-            "modules",
-            "add",
-            "mod",
-            "--url",
-            str(bare),
-            "--path",
-            "vendor/mod",
-            "--ref",
-            "v1.0.0",
-        ],
-    )
-    assert added.exit_code == 0, added.stderr
-    checkout = project / "vendor" / "mod"
+    checkout = project / "vendor" / "shared"
+    materialize_checkout(str(bare), str(remote["first"]), checkout)
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
-    config_before = (project / "foxy-project.toml").read_bytes()
-    lock_before = (project / LOCK_FILE).read_bytes()
-    refused = runner.invoke(main, ["modules", "remove", "mod", "--delete-checkout"])
-    assert refused.exit_code == 1
-    assert "--force" in refused.stderr
-    # nothing was touched: the refusal happens before any removal
+    result = runner.invoke(main, ["modules", "remove", "shared", "--delete-checkout"])
+    assert result.exit_code == 1
+    assert "dirty" in result.stderr
+    assert "--force" in result.stderr
     assert checkout.exists()
-    assert (project / "foxy-project.toml").read_bytes() == config_before
-    assert (project / LOCK_FILE).read_bytes() == lock_before
-    forced = runner.invoke(
-        main, ["modules", "remove", "mod", "--delete-checkout", "--force"]
+    result = runner.invoke(
+        main, ["modules", "remove", "shared", "--delete-checkout", "--force"]
     )
-    assert forced.exit_code == 0, forced.stderr
+    assert result.exit_code == 0, result.stderr
     assert not checkout.exists()
+    assert "deleted checkout vendor/shared" in result.output
+    assert "shared" not in read_modules(project).modules
 
 
-def test_remove_one_module_keeps_the_other(
+def test_remove_group_transfers_or_clears_the_default_group(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    for name, ref, path in (
-        ("one", "v1.0.0", "vendor/one"),
-        ("two", "v0.2.0", "vendor/two"),
-    ):
-        result = runner.invoke(
-            main,
-            [
-                "modules",
-                "add",
-                name,
-                "--url",
-                str(bare),
-                "--path",
-                path,
-                "--ref",
-                ref,
-                "--no-sync",
-            ],
-        )
-        assert result.exit_code == 0, result.stderr
-    result = runner.invoke(main, ["modules", "remove", "one"])
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v1"}},
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "remove", "group", "release"])
     assert result.exit_code == 0, result.stderr
-    data = load_toml((project / "foxy-project.toml").read_text(encoding="utf-8"))
-    assert "one" not in data["modules"]
-    assert data["modules"]["two"] == {
-        "url": str(bare),
-        "path": "vendor/two",
-        "ref": "v0.2.0",
-    }
-    assert read_lock(project).shas == {"two": remote["second"]}
+    config = read_modules(project)
+    assert config.groups == {"dev": {"shared": "v1"}}
+    assert config.default_group == "dev"
+    assert "default-group transferred to 'dev'" in result.output
+    # removing the last group clears default-group
+    result = runner.invoke(main, ["modules", "remove", "group", "dev"])
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    assert config.groups == {}
+    assert config.default_group is None
+    assert "cleared default-group" in result.output
+    result = runner.invoke(main, ["modules", "remove", "group", "nope"])
+    assert result.exit_code == 1
+    assert "no group 'nope'" in result.stderr
+
+
+def test_sync_bare_uses_state_then_default_group(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    # bare sync uses default-group and records no state
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["first"]
+    assert not (project / ".git" / "foxy-project.toml").exists()
+    assert "vendor/shared/" in (project / ".gitignore").read_text(encoding="utf-8")
+    # sync GROUP records the group and moves the checkout in place
+    result = runner.invoke(main, ["modules", "sync", "dev"])
+    assert result.exit_code == 0, result.stderr
+    state_file = project / ".git" / "foxy-project.toml"
+    assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
+    assert head_sha(checkout) == remote["second"]
+    # drift: the recorded state wins over default-group on a bare sync
+    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["second"]
+    # stale state names valid groups
+    state_file.write_text('group = "gone"\n', encoding="utf-8")
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 1
+    assert "no longer exists" in result.stderr
+    assert "valid groups: dev, release" in result.stderr
+    # no state and no default-group fails with a hint
+    state_file.unlink()
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+    )
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 1
+    assert "default-group" in result.stderr
+
+
+def test_sync_dirty_checkout_refuses_after_recording_the_group(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    assert runner.invoke(main, ["modules", "sync", "release"]).exit_code == 0
+    (checkout / "file.txt").write_text("local edit", encoding="utf-8")
+    result = runner.invoke(main, ["modules", "sync", "dev"])
+    assert result.exit_code == 1
+    assert "dirty" in result.stderr
+    # the group is recorded first, the checkout is untouched
+    assert 'group = "dev"' in (project / ".git" / "foxy-project.toml").read_text(
+        encoding="utf-8"
+    )
+    assert head_sha(checkout) == remote["first"]
+
+
+def test_sync_without_a_lock_entry_fails_before_materializing(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    (project / LOCK_FILE).write_text(
+        f'[modules.other.keep]\nsha = "{remote["first"]}"\n', encoding="utf-8"
+    )
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 1
+    assert "has no entry for ref 'v1'" in result.stderr
+    assert "modules lock" in result.stderr
+    assert not (project / "vendor" / "shared").exists()
+
+
+def test_sync_without_a_git_dir_errors_with_a_fix_hint(
+    runner: CliRunner,
+    tmp_path: Path,
+    remote: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    project = tmp_path / "nogit"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "sync", "release"])
+    assert result.exit_code == 1
+    assert "not a git repository" in result.stderr
+    assert "git init" in result.stderr
+
+
+def test_check_verifies_the_active_selection_only(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    # bare sync uses default-group; the aligned selection then passes check
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    result = runner.invoke(main, ["modules", "check"])
+    assert result.exit_code == 0, result.stderr
+    assert "group 'release'" in result.output
+    assert "aligned" in result.output
+    # an unused ref without a lock entry is not checked
+    lock_text = (project / LOCK_FILE).read_text(encoding="utf-8")
+    (project / LOCK_FILE).write_text(
+        lock_text.split("[modules.shared.v2]")[0], encoding="utf-8"
+    )
+    assert runner.invoke(main, ["modules", "check"]).exit_code == 0
+    # a drifted checkout of the selected ref fails
+    materialize_checkout(str(bare), str(remote["second"]), checkout)
+    result = runner.invoke(main, ["modules", "check"])
+    assert result.exit_code == 1
+    assert "the selection expects" in result.stderr
+    assert "modules sync" in result.stderr
+    # --sync repairs the selected ref without touching the lock
+    lock_before = (project / LOCK_FILE).read_bytes()
+    result = runner.invoke(main, ["modules", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["first"]
+    assert (project / LOCK_FILE).read_bytes() == lock_before
+
+
+def test_check_fails_when_the_selection_has_no_lock_entry(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "check"])
+    assert result.exit_code == 1
+    assert "has no entry for ref 'v1'" in result.stderr
+    assert "modules lock" in result.stderr
+
+
+def test_list_marks_the_selected_ref_and_names_the_group(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "pinned": ("sha", str(remote["second"]))},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "pinned"}},
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "list"])
+    assert result.exit_code == 0, result.stderr
+    # one row per ref: the selected ref carries the '*', the pin and status show
+    assert "*v1" in result.output
+    assert "*pinned" not in result.output
+    assert "ref v1.0.0" in result.output
+    assert f"sha {remote['second']}" in result.output
+    assert "unlocked" in result.output
+    assert "selected group: release" in result.output
+    # with the lock in place both refs read as locked; the recorded state wins
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "list"])
+    assert "locked" in result.output
+    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "list"])
+    assert "*pinned" in result.output
+    assert "*v1" not in result.output
+    assert "selected group: dev" in result.output
+
+
+def test_list_without_a_selection_still_lists(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+    )
+    result = runner.invoke(main, ["modules", "list"])
+    assert result.exit_code == 0, result.stderr
+    assert "*v1" not in result.output
+    assert "no group selected" in result.output
+
+
+def test_list_groups_prints_mappings_and_marks_the_selected_group(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "pinned": ("sha", str(remote["second"]))},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "pinned"}},
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "list", "--groups"])
+    assert result.exit_code == 0, result.stderr
+    assert "group 'release' (selected): shared = v1" in result.output
+    assert "group 'dev': shared = pinned" in result.output
+    # the recorded state moves the marker
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "list", "--groups"])
+    assert "group 'dev' (selected): shared = pinned" in result.output
+    assert "group 'release': shared = v1" in result.output
+
+
+def test_group_help_exists(runner: CliRunner, project: Path) -> None:
+    result = runner.invoke(main, ["modules", "add", "group", "--help"])
+    assert result.exit_code == 0, result.stderr
+    assert "--module" in result.output
+    result = runner.invoke(main, ["modules", "edit", "group", "--help"])
+    assert result.exit_code == 0, result.stderr
+    assert "--module" in result.output
+
+
+def test_modules_help_still_loads(runner: CliRunner, project: Path) -> None:
+    result = runner.invoke(main, ["modules", "--help"])
+    assert result.exit_code == 0, result.stderr
+    for command in ("add", "remove", "lock", "sync", "check", "list", "edit"):
+        assert command in result.output

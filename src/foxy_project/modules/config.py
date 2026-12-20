@@ -6,22 +6,27 @@
 
 from __future__ import annotations
 
-import logging
-
-
-logger = logging.getLogger(__name__)
-
 from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
+from tomllib import TOMLDecodeError
 
 from foxy_project.config.pyproject_reading import FOXY_PROJECT_TOML
 from foxy_project.config.pyproject_reading import PYPROJECT
-from foxy_project.config.pyproject_reading import read_changelog_config
-from foxy_project.config.toml import TOML_RESULT
+from foxy_project.config.pyproject_reading import TOOL_NAME_TOML
+from foxy_project.config.toml import read_toml_content
 
 
 class ModuleConfigError(ValueError):
     """Raised when a modules configuration entry is invalid."""
+
+
+@dataclass(frozen=True)
+class Ref:
+    """One named pin of a module: exactly one of a git ref or a commit sha."""
+
+    ref: str | None = None
+    sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -31,88 +36,230 @@ class Module:
     name: str
     url: str
     path: Path
-    ref: str | None = None
-    sha: str | None = None
+    refs: dict[str, Ref]
 
 
-def _modules_section(path: Path, *, use_tool_name: bool) -> TOML_RESULT:
-    data = read_changelog_config(
-        path,
-        "modules",
-        use_tool_name=use_tool_name,
-        require_section=False,
-    )
-    section = data.section
-    if not isinstance(section, dict):
+@dataclass(frozen=True)
+class ModulesConfig:
+    """The validated modules configuration declared in a single config file.
+
+    ``modules`` maps a module name to its declaration, ``groups`` maps a
+    group name to its module-name-to-ref-name mapping, and ``default_group``
+    is the selected group when the config sets one.
+    """
+
+    modules: dict[str, Module] = field(default_factory=dict)
+    groups: dict[str, dict[str, str]] = field(default_factory=dict)
+    default_group: str | None = None
+
+
+def _read_document(path: Path) -> dict[str, object]:
+    """The parsed TOML document of ``path``, empty when the file is absent."""
+    try:
+        return read_toml_content(path, {})
+    except TOMLDecodeError as error:
+        raise ModuleConfigError(f"{path} is not valid TOML: {error}") from error
+
+
+def _namespace(
+    document: dict[str, object], *, use_tool_name: bool
+) -> dict[str, object]:
+    """The table holding the modules, groups, and default-group keys."""
+    if not use_tool_name:
+        return document
+    tool = document.get("tool")
+    if not isinstance(tool, dict):
+        return {}
+    namespace = tool.get(TOOL_NAME_TOML)
+    return namespace if isinstance(namespace, dict) else {}
+
+
+def _config_sources(
+    project_root: Path,
+) -> list[tuple[Path, bool, dict[str, object]]]:
+    """The config files declaring a modules section, in lookup order."""
+    found: list[tuple[Path, bool, dict[str, object]]] = []
+    for path, use_tool_name in (
+        (project_root / PYPROJECT, True),
+        (project_root / FOXY_PROJECT_TOML, False),
+    ):
+        namespace = _namespace(_read_document(path), use_tool_name=use_tool_name)
+        if "modules" in namespace:
+            found.append((path, use_tool_name, namespace))
+    return found
+
+
+def _parse_refs(name: str, raw: object, path: Path) -> dict[str, Ref]:
+    """The named pins of one module: exactly one of ref or sha per entry."""
+    if raw is None:
+        raise ModuleConfigError(f"{path}: module {name!r} must define a 'refs' table")
+    if not isinstance(raw, dict):
+        raise ModuleConfigError(
+            f"{path}: module {name!r}: 'refs' must be a table of named pins"
+        )
+    refs: dict[str, Ref] = {}
+    for ref_name, entry in raw.items():
+        if not isinstance(entry, dict):
+            raise ModuleConfigError(
+                f"{path}: module {name!r}: ref {ref_name!r} must be a table"
+                " with exactly one of 'ref' or 'sha'"
+            )
+        ref = entry.get("ref")
+        sha = entry.get("sha")
+        if ref is not None and (not isinstance(ref, str) or not ref):
+            raise ModuleConfigError(
+                f"{path}: module {name!r}: ref {ref_name!r}:"
+                " 'ref' must be a non-empty string"
+            )
+        if sha is not None and (not isinstance(sha, str) or not sha):
+            raise ModuleConfigError(
+                f"{path}: module {name!r}: ref {ref_name!r}:"
+                " 'sha' must be a non-empty string"
+            )
+        if (ref is None) == (sha is None):
+            raise ModuleConfigError(
+                f"{path}: module {name!r}: ref {ref_name!r} must set exactly"
+                " one of 'ref' or 'sha'"
+            )
+        refs[ref_name] = Ref(ref=ref, sha=sha)
+    if not refs:
+        raise ModuleConfigError(
+            f"{path}: module {name!r} must declare at least one ref"
+        )
+    return refs
+
+
+def _parse_module(name: str, data: object, path: Path, project_root: Path) -> Module:
+    """One module table: url, path, and named ref pins."""
+    if not isinstance(data, dict):
+        raise ModuleConfigError(
+            f"{path}: module {name!r} must be a table"
+            " with 'url', 'path', and 'refs' keys"
+        )
+    for legacy in ("ref", "sha"):
+        if legacy in data:
+            raise ModuleConfigError(
+                f"{path}: module {name!r} declares a top-level '{legacy}' key;"
+                " declare pins inside the 'refs' table"
+            )
+    url = data.get("url")
+    if not isinstance(url, str) or not url:
+        raise ModuleConfigError(
+            f"{path}: module {name!r} must define a non-empty 'url'"
+        )
+    raw_path = data.get("path")
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ModuleConfigError(f"{path}: module {name!r} must define a 'path'")
+    refs = _parse_refs(name, data.get("refs"), path)
+    # joining with an absolute raw_path keeps it as-is
+    return Module(name=name, url=url, path=project_root / Path(raw_path), refs=refs)
+
+
+def _parse_modules(raw: object, path: Path, project_root: Path) -> dict[str, Module]:
+    """Every declared module, sorted by name, with unique checkout paths."""
+    if raw is None:  # pragma: no cover - the section was located above
+        return {}
+    if not isinstance(raw, dict):
         raise ModuleConfigError(
             f"{path}: the modules section must be a table of module tables"
         )
-    return section
-
-
-def _parse_entry(name: str, data: object, project_root: Path) -> Module:
-    if not isinstance(data, dict):
-        raise ModuleConfigError(
-            f"module {name!r} must be a table with 'url' and 'path' keys"
-        )
-    url = data.get("url")
-    if not isinstance(url, str) or not url:
-        raise ModuleConfigError(f"module {name!r} must define a non-empty 'url'")
-    raw_path = data.get("path")
-    if not isinstance(raw_path, str) or not raw_path:
-        raise ModuleConfigError(f"module {name!r} must define a 'path'")
-    ref = data.get("ref")
-    sha = data.get("sha")
-    if ref is not None and not isinstance(ref, str):
-        raise ModuleConfigError(f"module {name!r}: 'ref' must be a string")
-    if sha is not None and not isinstance(sha, str):
-        raise ModuleConfigError(f"module {name!r}: 'sha' must be a string")
-    if ref is not None and sha is not None:
-        raise ModuleConfigError(
-            f"module {name!r} must set exactly one of 'ref' or 'sha', not both"
-        )
-    if ref is None and sha is None:
-        raise ModuleConfigError(
-            f"module {name!r} must set exactly one of 'ref' or 'sha'"
-        )
-    # joining with an absolute raw_path keeps it as-is
-    path = project_root / Path(raw_path)
-    return Module(name=name, url=url, path=path, ref=ref, sha=sha)
-
-
-def read_modules(project_root: Path) -> dict[str, Module]:
-    """
-    Read the configured vendored modules.
-
-    Entries come from ``[tool.foxy-project.modules.<name>]`` in ``pyproject.toml``
-    and/or ``[modules.<name>]`` in ``foxy-project.toml``. Paths are resolved
-    relative to the project root; absolute paths are kept as-is.
-
-    Raises ModuleConfigError with an actionable message when an entry defines
-    both or neither of ``ref``/``sha``, when module names collide across the
-    two config files, or when two modules share a path.
-    """
-    sources = {
-        project_root / PYPROJECT: True,
-        project_root / FOXY_PROJECT_TOML: False,
-    }
     modules: dict[str, Module] = {}
-    name_sources: dict[str, Path] = {}
     path_owners: dict[Path, str] = {}
-    for path, use_tool_name in sources.items():
-        for name, data in _modules_section(path, use_tool_name=use_tool_name).items():
-            if name in name_sources:
-                raise ModuleConfigError(
-                    f"module {name!r} is defined in both"
-                    f" {name_sources[name]} and {path}"
-                )
-            module = _parse_entry(name, data, project_root)
-            if module.path in path_owners:
-                raise ModuleConfigError(
-                    f"modules {path_owners[module.path]!r} and {name!r}"
-                    f" share the same path {module.path}"
-                )
-            name_sources[name] = path
-            path_owners[module.path] = name
-            modules[name] = module
+    for name, data in raw.items():
+        module = _parse_module(name, data, path, project_root)
+        if module.path in path_owners:
+            raise ModuleConfigError(
+                f"modules {path_owners[module.path]!r} and {name!r}"
+                f" share the same path {module.path}"
+            )
+        path_owners[module.path] = name
+        modules[name] = module
     return dict(sorted(modules.items()))
+
+
+def _parse_groups(
+    raw: object, modules: dict[str, Module], path: Path
+) -> dict[str, dict[str, str]]:
+    """Every group mapping: each group names every module exactly once."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ModuleConfigError(
+            f"{path}: the groups section must be a table of group tables"
+        )
+    groups: dict[str, dict[str, str]] = {}
+    for group, entries in raw.items():
+        if not isinstance(entries, dict):
+            raise ModuleConfigError(
+                f"{path}: group {group!r} must be a table of module-to-ref names"
+            )
+        mapping: dict[str, str] = {}
+        for module_name, ref_name in entries.items():
+            module = modules.get(module_name)
+            if module is None:
+                raise ModuleConfigError(
+                    f"{path}: group {group!r} names unknown module {module_name!r}"
+                )
+            if not isinstance(ref_name, str) or not ref_name:
+                raise ModuleConfigError(
+                    f"{path}: group {group!r}: the ref of module"
+                    f" {module_name!r} must be a non-empty string"
+                )
+            if ref_name not in module.refs:
+                raise ModuleConfigError(
+                    f"{path}: group {group!r}: module {module_name!r}"
+                    f" has no ref {ref_name!r}"
+                )
+            mapping[module_name] = ref_name
+        missing = sorted(set(modules) - set(mapping))
+        if missing:
+            raise ModuleConfigError(
+                f"{path}: group {group!r} must name every module; missing"
+                f" {', '.join(missing)}"
+            )
+        groups[group] = mapping
+    return dict(sorted(groups.items()))
+
+
+def _parse_default_group(
+    raw: object, groups: dict[str, dict[str, str]], path: Path
+) -> str | None:
+    """The top-level default-group key, naming an existing group."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw:
+        raise ModuleConfigError(f"{path}: 'default-group' must be the name of a group")
+    if raw not in groups:
+        raise ModuleConfigError(f"{path}: 'default-group' names unknown group {raw!r}")
+    return raw
+
+
+def read_modules(project_root: Path) -> ModulesConfig:
+    """
+    Read the vendored modules configuration from a single config file.
+
+    The modules section comes from ``[tool.foxy-project]`` in
+    ``pyproject.toml`` or from the root of ``foxy-project.toml``, never
+    both: declaring it in both files is an error, and nothing merges
+    across files. Module paths resolve relative to the project root;
+    absolute paths are kept as-is. Every module declares named ref pins,
+    every group names every module exactly once, and ``default-group``
+    must name an existing group.
+
+    Raises ModuleConfigError with an actionable message on any violation.
+    The old one-pin-per-module shape fails with the plain error: no
+    version of the feature has been released, so there is no migration.
+    """
+    sources = _config_sources(project_root)
+    if len(sources) > 1:
+        raise ModuleConfigError(
+            f"the modules section is declared in both {sources[0][0]}"
+            f" and {sources[1][0]}; keep it in a single file"
+        )
+    if not sources:
+        return ModulesConfig()
+    path, _, namespace = sources[0]
+    modules = _parse_modules(namespace.get("modules"), path, project_root)
+    groups = _parse_groups(namespace.get("groups"), modules, path)
+    default_group = _parse_default_group(namespace.get("default-group"), groups, path)
+    return ModulesConfig(modules=modules, groups=groups, default_group=default_group)
