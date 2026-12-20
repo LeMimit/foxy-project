@@ -175,3 +175,23 @@ def ensure_ignored(project_root: Path, path: Path) -> bool:
         text += "\n"
     gitignore.write_text(f"{text}{line}\n", encoding="utf-8")
     return True
+
+
+def remove_ignored(project_root: Path, path: Path) -> bool:
+    """
+    Remove the module path line from ``.gitignore``, when present.
+
+    Removes the exact ``<relpath>/`` line appended by ``ensure_ignored``;
+    similar paths such as ``vendor/mod/sub/`` are left untouched. Returns
+    whether the file changed.
+    """
+    line = _relative(project_root, path) + "/"
+    gitignore = project_root / ".gitignore"
+    if not gitignore.exists():
+        return False
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    if line not in lines:
+        return False
+    kept = [entry for entry in lines if entry != line]
+    gitignore.write_text("".join(f"{entry}\n" for entry in kept), encoding="utf-8")
+    return True
