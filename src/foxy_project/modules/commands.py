@@ -733,8 +733,8 @@ def sync(group: str | None) -> None:
     """
     Materialize the group's checkouts from the lock file, in place.
 
-    Bare sync acts on the group recorded in .git/foxy-project.toml, else on
-    the configuration default-group. sync GROUP records GROUP in the local
+    Bare sync acts on the group recorded in .git/foxy-project/state.toml, else
+    on the configuration default-group. sync GROUP records GROUP in the local
     state first, then materializes. Never re-resolves refs: each module is
     fetched and checked out at the locked sha of the ref the group selects,
     refusing a dirty checkout. Module paths are appended to .gitignore.

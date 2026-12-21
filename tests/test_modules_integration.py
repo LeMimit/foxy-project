@@ -419,7 +419,7 @@ def test_add_new_module_writes_config_lock_and_default_group(
     # add never syncs: no checkout, no .gitignore line, no recorded state
     assert not (project / "vendor" / "shared").exists()
     assert not (project / ".gitignore").exists()
-    assert not (project / ".git" / "foxy-project.toml").exists()
+    assert not (project / ".git" / "foxy-project" / "state.toml").exists()
     assert "added module shared" in result.output
     assert "created group 'default' with shared = v1" in result.output
     assert "locked shared.v1" in result.output
@@ -1038,12 +1038,12 @@ def test_sync_bare_uses_state_then_default_group(
     result = runner.invoke(main, ["modules", "sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["first"]
-    assert not (project / ".git" / "foxy-project.toml").exists()
+    assert not (project / ".git" / "foxy-project" / "state.toml").exists()
     assert "vendor/shared/" in (project / ".gitignore").read_text(encoding="utf-8")
     # sync GROUP records the group and moves the checkout in place
     result = runner.invoke(main, ["modules", "sync", "dev"])
     assert result.exit_code == 0, result.stderr
-    state_file = project / ".git" / "foxy-project.toml"
+    state_file = project / ".git" / "foxy-project" / "state.toml"
     assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
     assert head_sha(checkout) == remote["second"]
     # drift: the recorded state wins over default-group on a bare sync
@@ -1052,7 +1052,7 @@ def test_sync_bare_uses_state_then_default_group(
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["second"]
     # stale state names valid groups
-    state_file.write_text('group = "gone"\n', encoding="utf-8")
+    state_file.write_text('[modules]\ngroup = "gone"\n', encoding="utf-8")
     result = runner.invoke(main, ["modules", "sync"])
     assert result.exit_code == 1
     assert "no longer exists" in result.stderr
@@ -1094,9 +1094,9 @@ def test_sync_dirty_checkout_refuses_after_recording_the_group(
     assert result.exit_code == 1
     assert "dirty" in result.stderr
     # the group is recorded first, the checkout is untouched
-    assert 'group = "dev"' in (project / ".git" / "foxy-project.toml").read_text(
-        encoding="utf-8"
-    )
+    assert 'group = "dev"' in (
+        project / ".git" / "foxy-project" / "state.toml"
+    ).read_text(encoding="utf-8")
     assert head_sha(checkout) == remote["first"]
 
 
