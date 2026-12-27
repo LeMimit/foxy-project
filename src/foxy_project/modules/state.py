@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Local selection state: the active group, in ``.git/foxy-project.toml``.
+"""Local selection state: the active group, in ``.git/foxy-project/state.toml``.
 
 The state file records which group the sync and check commands act on, as
-``group = "<name>"``. It lives inside ``.git`` and is never committed. When
-the stored group no longer exists in the configuration, resolving fails with
-a hint naming the valid groups.
+``[modules] group = "<name>"``. It lives inside ``.git`` and is never
+committed. Per-feature subtables keep the file extensible: the modules
+feature owns ``[modules]``, and every other subtable survives writes
+untouched. When the stored group no longer exists in the configuration,
+resolving fails with a hint naming the valid groups.
 """
 
 from __future__ import annotations
@@ -23,12 +25,16 @@ from tomllib import TOMLDecodeError
 import tomlkit
 
 from tomlkit.exceptions import ParseError as TomlkitParseError
+from tomlkit.items import InlineTable
+from tomlkit.items import Table
 
 from foxy_project.config.toml import read_toml_content
 from foxy_project.modules.config import ModulesConfig
 
 
-STATE_FILE = "foxy-project.toml"
+STATE_DIR = "foxy-project"
+STATE_FILE = "state.toml"
+_MODULES_TABLE = "modules"
 _GROUP_KEY = "group"
 
 
@@ -37,8 +43,8 @@ class StateError(RuntimeError):
 
 
 def state_path(project_root: Path) -> Path:
-    """The state file path, inside the project's ``.git`` directory."""
-    return project_root / ".git" / STATE_FILE
+    """The state file path, inside the project's ``.git/foxy-project`` directory."""
+    return project_root / ".git" / STATE_DIR / STATE_FILE
 
 
 def _require_git_dir(project_root: Path) -> None:
@@ -46,17 +52,19 @@ def _require_git_dir(project_root: Path) -> None:
     if not (project_root / ".git").is_dir():
         raise StateError(
             f"{project_root} is not a git repository; the selected group lives"
-            " in .git/foxy-project.toml, so run git init first"
+            " in .git/foxy-project/state.toml, so run git init first"
         )
 
 
 def read_selected_group(project_root: Path) -> str | None:
     """
-    The group name recorded in the state file, None when unset.
+    The group name recorded in the ``[modules]`` subtable of the state
+    file, None when unset.
 
-    Raises StateError when the project is not a git repository, when the
-    state file is not valid TOML, or when its ``group`` key is not a
-    non-empty string.
+    A missing file, a missing ``[modules]`` subtable, or a missing ``group``
+    key all read as None. Raises StateError when the project is not a git
+    repository, when the state file is not valid TOML, when ``[modules]`` is
+    not a table, or when ``group`` is not a non-empty string.
     """
     _require_git_dir(project_root)
     path = state_path(project_root)
@@ -64,22 +72,30 @@ def read_selected_group(project_root: Path) -> str | None:
         data = read_toml_content(path, {})
     except TOMLDecodeError as error:
         raise StateError(f"{path} is not valid TOML: {error}") from error
-    value = data.get(_GROUP_KEY)
+    modules = data.get(_MODULES_TABLE)
+    if modules is None:
+        logger.debug("%s holds no [modules] table, nothing selected", path)
+        return None
+    if not isinstance(modules, dict):
+        raise StateError(f"{path}: '[modules]' must be a table")
+    value = modules.get(_GROUP_KEY)
     if value is None:
         logger.debug("%s holds no group, nothing selected", path)
         return None
     if not isinstance(value, str) or not value:
-        raise StateError(f"{path}: 'group' must be the name of a group")
+        raise StateError(f"{path}: '[modules] group' must be the name of a group")
     return value
 
 
 def write_selected_group(project_root: Path, group: str) -> Path:
     """
-    Record ``group`` as the selected group in ``.git/foxy-project.toml``.
+    Record ``group`` as the selected group in ``.git/foxy-project/state.toml``.
 
-    Creates the file when absent and preserves its other keys. Raises
-    StateError when the project is not a git repository or when the state
-    file is not valid TOML.
+    Writes the ``[modules]`` subtable through tomlkit, creating the
+    ``.git/foxy-project`` folder and the file when absent. Every other
+    subtable and key of the state file is preserved. Raises StateError when
+    the project is not a git repository or when the state file is not valid
+    TOML.
     """
     _require_git_dir(project_root)
     path = state_path(project_root)
@@ -90,7 +106,12 @@ def write_selected_group(project_root: Path, group: str) -> Path:
             raise StateError(f"{path} is not valid TOML: {error}") from error
     else:
         document = tomlkit.document()
-    document[_GROUP_KEY] = group
+    modules = document.get(_MODULES_TABLE)
+    if not isinstance(modules, Table | InlineTable):
+        modules = tomlkit.table()
+        document[_MODULES_TABLE] = modules
+    modules[_GROUP_KEY] = group
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(tomlkit.dumps(document), encoding="utf-8")
     logger.debug("recorded selected group %r in %s", group, path)
     return path

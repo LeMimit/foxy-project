@@ -29,6 +29,7 @@ from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.lock import write_lock
 from foxy_project.modules.workspace import WorkspaceError
+from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_ignored
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
@@ -54,6 +55,14 @@ def _clear_readonly(
     """
     os.chmod(path, stat.S_IWRITE)
     func(path)
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete the directory tree at ``path``, clearing Windows read-only bits."""
+    try:
+        shutil.rmtree(path, onexc=_clear_readonly)
+    except OSError as error:
+        raise click.ClickException(f"could not delete {path}: {error}") from error
 
 
 def _project_root() -> Path:
@@ -425,7 +434,8 @@ def _remove_module(
     force: bool,
     use_tool_name: bool,
 ) -> None:
-    """Delete a whole module: config entry, group mappings, and lock entries."""
+    """Delete a whole module: config entry, group mappings, lock entries, and
+    with --delete-checkout the checkout and the module's bare cache."""
     name = module.name
     checkout = module.path
     config_file = config_writing.config_path(root, use_tool_name=use_tool_name)
@@ -465,13 +475,12 @@ def _remove_module(
         click.echo(f"removed {name} from {LOCK_FILE}")
     if delete_checkout:
         if checkout.exists():
-            try:
-                shutil.rmtree(checkout, onexc=_clear_readonly)
-            except OSError as error:
-                raise click.ClickException(
-                    f"could not delete {checkout}: {error}"
-                ) from error
+            _remove_tree(checkout)
             click.echo(f"deleted checkout {_display_path(root, checkout)}")
+        cache = cache_path(root, name)
+        if cache.exists():
+            _remove_tree(cache)
+            click.echo(f"deleted cache {_display_path(root, cache)}")
         try:
             remove_ignored(root, checkout)
         except WorkspaceError as error:
@@ -625,8 +634,9 @@ def edit_group(group: str, module_pairs: Sequence[str]) -> None:
     "--delete-checkout",
     is_flag=True,
     default=False,
-    help="Also remove the checkout directory and its .gitignore line."
-    " Refuses a dirty checkout unless --force.",
+    help="Also remove the checkout directory, the module's bare cache under"
+    " .git/foxy-project/cache/, and its .gitignore line. Refuses a dirty"
+    " checkout unless --force.",
 )
 @click.option(
     "--force",
@@ -646,8 +656,9 @@ def remove(
     Remove a module, one of its refs, or a group.
 
     Module form: remove NAME drops the module from every group and removes
-    its lock entries; the checkout stays unless --delete-checkout, which
-    refuses a dirty checkout unless --force.
+    its lock entries; the checkout and its bare cache stay unless
+    --delete-checkout, which removes the checkout directory, the module's
+    cache, and the .gitignore line, refusing a dirty checkout unless --force.
 
     Ref form: remove NAME --name REF deletes one ref and its lock entries;
     it refuses while any group still names the ref, unless --force rewrites
@@ -733,8 +744,8 @@ def sync(group: str | None) -> None:
     """
     Materialize the group's checkouts from the lock file, in place.
 
-    Bare sync acts on the group recorded in .git/foxy-project.toml, else on
-    the configuration default-group. sync GROUP records GROUP in the local
+    Bare sync acts on the group recorded in .git/foxy-project/state.toml, else
+    on the configuration default-group. sync GROUP records GROUP in the local
     state first, then materializes. Never re-resolves refs: each module is
     fetched and checked out at the locked sha of the ref the group selects,
     refusing a dirty checkout. Module paths are appended to .gitignore.
@@ -781,7 +792,9 @@ def sync(group: str | None) -> None:
         ref_name = mapping[module.name]
         sha = current.shas[(module.name, ref_name)]
         try:
-            materialize_checkout(module.url, sha, module.path)
+            materialize_checkout(
+                module.url, sha, module.path, cache_path(root, module.name)
+            )
             ensure_ignored(root, module.path)
         except WorkspaceError as error:
             errors.append(f"{module.name}: {error}")
@@ -907,7 +920,9 @@ def check(do_sync: bool) -> None:
             continue
         if do_sync and _needs_sync(module, locked_sha):
             try:
-                materialize_checkout(module.url, locked_sha, module.path)
+                materialize_checkout(
+                    module.url, locked_sha, module.path, cache_path(root, module.name)
+                )
                 ensure_ignored(root, module.path)
             except WorkspaceError as error:
                 problems.append(f"{module.name}: {error}")
