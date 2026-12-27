@@ -573,51 +573,73 @@ def add(
     )
 
 
-@module.group(name="edit", help="Edit group mappings.")
+@module.group(name="edit", help="Edit group mappings or the default group.")
 def edit() -> None:
     pass
 
 
-@edit.command(name="group", help="Edit one group's module-to-ref mapping.")
+@edit.command(
+    name="group",
+    help="Edit one group's module-to-ref mapping or the default group.",
+)
 @click.argument("group")
 @click.option(
     "--module",
     "module_pairs",
     multiple=True,
-    required=True,
     metavar="NAME=REF",
     help="One module-to-ref entry to update; repeatable. The result must"
     " still name every declared module.",
 )
-def edit_group(group: str, module_pairs: Sequence[str]) -> None:
+@click.option(
+    "--default",
+    "set_default",
+    is_flag=True,
+    default=False,
+    help="Set default-group to GROUP as well; usable alone to switch the"
+    " default group without editing the mapping.",
+)
+def edit_group(group: str, module_pairs: Sequence[str], set_default: bool) -> None:
     """
     Update only the named modules of GROUP and keep the rest.
 
     --module NAME=REF is repeatable; every named module must be declared and
     name one of its refs. The result must still cover every declared module,
-    or the command fails and writes nothing.
+    or the command fails and writes nothing. At least one of --module or
+    --default is required. --default sets default-group to GROUP; alone, it
+    switches the default group and leaves the mapping untouched.
     """
     root = _project_root()
+    if not module_pairs and not set_default:
+        raise click.ClickException(
+            "modules edit group requires at least one --module NAME=REF or --default"
+        )
     config = _load_config()
     if group not in config.groups:
         raise click.ClickException(
             f"no group {group!r} in the project configuration; valid groups:"
             f" {_valid_groups_hint(config)}"
         )
-    mapping = _parse_module_pairs(module_pairs, "modules edit group")
-    _check_group_mapping(config, mapping, "modules edit group")
-    new_mapping = {**config.groups[group], **mapping}
-    missing = sorted(set(config.modules) - set(new_mapping))
-    if missing:  # pragma: no cover - the existing group covers every module
-        raise click.ClickException(
-            f"group {group!r} must name every module; missing {', '.join(missing)}"
-        )
     _, use_tool_name = _require_modules_file(root)
-    config_writing.write_group(root, group, new_mapping, use_tool_name=use_tool_name)
-    entries = ", ".join(
-        f"{module} = {new_mapping[module]}" for module in sorted(mapping)
-    )
-    click.echo(f"edited group {group!r}: {entries}")
+    if module_pairs:
+        mapping = _parse_module_pairs(module_pairs, "modules edit group")
+        _check_group_mapping(config, mapping, "modules edit group")
+        new_mapping = {**config.groups[group], **mapping}
+        missing = sorted(set(config.modules) - set(new_mapping))
+        if missing:  # pragma: no cover - the existing group covers every module
+            raise click.ClickException(
+                f"group {group!r} must name every module; missing {', '.join(missing)}"
+            )
+        config_writing.write_group(
+            root, group, new_mapping, use_tool_name=use_tool_name
+        )
+        entries = ", ".join(
+            f"{module} = {new_mapping[module]}" for module in sorted(mapping)
+        )
+        click.echo(f"edited group {group!r}: {entries}")
+    if set_default:
+        config_writing.set_default_group(root, group, use_tool_name=use_tool_name)
+        click.echo(f"set default-group = {group!r}")
 
 
 @module.command(

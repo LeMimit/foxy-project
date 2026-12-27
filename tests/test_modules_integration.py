@@ -1119,6 +1119,60 @@ def test_edit_group_updates_only_the_named_modules(
     assert "valid groups: dev, release" in result.stderr
 
 
+def test_edit_group_default_flag_switches_default_group(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            ),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+        groups={
+            "release": {"shared": "v1", "other": "v1"},
+            "dev": {"shared": "v1", "other": "v1"},
+        },
+        default_group="release",
+    )
+    config_before = (project / "pyproject.toml").read_bytes()
+    # neither flag fails and writes nothing
+    result = runner.invoke(main, ["module", "edit", "group", "release"])
+    assert result.exit_code == 1
+    assert "--module" in result.stderr
+    assert "--default" in result.stderr
+    assert (project / "pyproject.toml").read_bytes() == config_before
+    # --default alone switches the default group and leaves the mapping alone
+    result = runner.invoke(main, ["module", "edit", "group", "dev", "--default"])
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    assert config.default_group == "dev"
+    assert config.groups["dev"] == {"shared": "v1", "other": "v1"}
+    assert "set default-group = 'dev'" in result.output
+    assert "edited group" not in result.output
+    # --default with --module edits the mapping and sets the default together
+    result = runner.invoke(
+        main,
+        ["module", "edit", "group", "release", "--default", "--module", "shared=v2"],
+    )
+    assert result.exit_code == 0, result.stderr
+    config = read_modules(project)
+    assert config.default_group == "release"
+    assert config.groups["release"] == {"shared": "v2", "other": "v1"}
+    assert "edited group 'release': shared = v2" in result.output
+    assert "set default-group = 'release'" in result.output
+    # an unknown group still fails with the valid-groups hint
+    result = runner.invoke(main, ["module", "edit", "group", "nope", "--default"])
+    assert result.exit_code == 1
+    assert "no group 'nope'" in result.stderr
+    assert "valid groups: dev, release" in result.stderr
+
+
 def test_remove_ref_refusals_force_and_last_ref(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:

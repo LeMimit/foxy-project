@@ -20,6 +20,8 @@ foxy-project module edit group GROUP --module NAME=REF [--module NAME=REF ...]
 
 The result must still cover every module. Otherwise the command fails and writes nothing.
 
+Add `--default` to make GROUP the default group as well; on its own, `edit group GROUP --default` switches the default group without editing the mapping.
+
 ## 3. Sync the group
 
 Materialize the checkouts and select the group.
