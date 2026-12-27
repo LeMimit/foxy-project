@@ -1,6 +1,6 @@
 # Command line interface
 
-`foxy-project` reads a git repository and offers four commands.
+`foxy-project` reads a git repository and offers five commands.
 
 ```console
 Usage: foxy-project [OPTIONS] COMMAND [ARGS]...
@@ -12,11 +12,39 @@ Options:
 Commands:
   changelog  Generate a changelog based on the commit history.
   check      Check that a commit message is well formatted for the changelog.
+  init       Initialize foxy-project in the current git repository.
   module     Manage vendored git modules declared in the project configuration.
   version    View project's version based on the commit history.
 ```
 
 Each command documents its own options. Run `foxy-project COMMAND --help` for the full list. This page describes behavior, exit codes, and output shapes.
+
+## foxy-project init
+
+Writes `foxy-project.toml` at the repository root. Every configuration key has a flag, and the command resolves the defaults, shows every resolved value, and waits for confirmation. The repository root comes from `git rev-parse --show-toplevel` in the current directory.
+
+```console
+Usage: foxy-project init [OPTIONS]
+```
+
+Foxy-project prints the resolved values in aligned columns, then asks `Write <root>/foxy-project.toml? [Y/n]`. Press Enter to write the file. Any other input cancels with exit code 1 and writes nothing. `--yes` skips the prompt for scripts.
+
+An existing `foxy-project.toml` is an error. `--force` grants permission to overwrite it, and the prompt still appears. Scripts re-init with `--force --yes`.
+
+The command exits with code 0 when it writes the file, with code 1 when it cancels, when no repository exists, or when the target exists without `--force`, and with code 2 for an invalid flag value.
+
+The core flags resolve the values that shape the rest of the file:
+
+| Flag | Behavior |
+| --- | --- |
+| `--title` | The changelog title. Defaults to the repository root folder name. |
+| `--description` | A description under the title. Stays out of the file when unset. |
+| `--version-type` | `semver`, `calendar`, or `pep440`. Picks `version_scheme` and `tag_pattern`. |
+| `--local-scheme` | `node-and-date`, `node-and-distance`, or `no-local-version`. Defaults to `node-and-date`. |
+| `--yes` | Skips the confirmation prompt. |
+| `--force` | Overwrites an existing file, and still shows the prompt. |
+
+The remaining flags carry the long name of their configuration key: `--gitlab`, `--github`, `--output`, `--remote`, `--latest-version`, `--unreleased`, `--template`, `--diff-url`, `--issue-url`, `--issue-pattern`, `--tag-prefix`, `--stdout`, `--starting-commit`, `--stopping-commit`, `--version-file`, `--version-file-template`, `--relative-to`, `--tag-regex`, `--parentdir-prefix-version`, and `--fallback-version`. Only the flags you pass land in the file. Keys you do not pass keep their code defaults and stay out of the file. See the [configuration reference](configuration.md) for every key, default, and meaning.
 
 ## foxy-project changelog
 

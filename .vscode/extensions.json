@@ -1,0 +1,17 @@
+{
+  "recommendations": [
+    "nefrob.vscode-just-syntax",
+    "redhat.vscode-yaml",
+    "jebbs.plantuml",
+    "davidanson.vscode-markdownlint",
+    "shd101wyy.markdown-preview-enhanced",
+    "bluebrown.yamlfmt",
+    "yzhang.markdown-all-in-one",
+    "charliermarsh.ruff",
+    "astral-sh.ty",
+    "tamasfe.even-better-toml",
+    "mathcale.theme-dracula-refined",
+    "usernamehw.errorl",
+    "ms-python.python"
+  ]
+}
