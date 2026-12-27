@@ -137,6 +137,7 @@ Each module is declared in the configuration with its remote `url`, the `path` o
 `url` can also be a local filesystem path, which is handy for testing or for monorepo layouts.
 
 Named **groups** select one ref per module, so a project can switch whole sets of vendored modules between versions with one command while every checkout keeps its stable path.
+Each checkout is a git worktree of a per-module cache under `.git/foxy-project/cache/`. Group switching runs offline when both shas are cached.
 
 ### Configuration
 
@@ -181,7 +182,7 @@ All nine commands are fully scriptable — every parameter is a flag or argument
 - `foxy-project modules edit group GROUP --module NAME=REF [--module ...]` updates only the named modules and keeps the rest; the result must still cover every module, or the command fails and writes nothing.
 - `foxy-project modules remove NAME [--name REF] [--delete-checkout] [--force]`:
   - `remove NAME --name REF` deletes one ref and its lock entries; it refuses while any group still names the ref, unless `--force` rewrites the groups to drop it, and refuses the module's last ref with a hint to run `remove NAME` instead;
-  - `remove NAME` deletes the whole module: drops it from every group and removes all its lock entries; the checkout stays unless `--delete-checkout`, which refuses a dirty checkout unless `--force`.
+  - `remove NAME` deletes the whole module: drops it from every group and removes all its lock entries. The checkout stays unless `--delete-checkout` removes the checkout directory, the cache under `.git/foxy-project/cache/`, and the `.gitignore` line. That flag refuses a dirty checkout unless `--force` is given.
 - `foxy-project modules remove group GROUP` deletes one group; removing the default group transfers `default-group` to another group or clears it when no group remains.
 - `foxy-project modules lock [MODULE]` resolves the configured refs into `foxy-project.lock` (committed at the project root): ref pins resolve through `git ls-remote` to the ref tip, peeling annotated tags; sha pins are copied as-is.
   Without `MODULE`, every ref of every module is rewritten; with `MODULE`, every ref of that module is resolved and the rest of the lock is kept.
@@ -195,7 +196,7 @@ All nine commands are fully scriptable — every parameter is a flag or argument
 
 ### Local state
 
-The selected group lives in `.git/foxy-project.toml` as `group = "<name>"`, and is never committed.
+The selected group lives in `.git/foxy-project/state.toml` as `[modules] group = "<name>"`, and is never committed.
 A state file naming a group that no longer exists or no longer validates fails with a hint naming a valid group.
 A project without a `.git` directory fails with a fix hint.
 
@@ -564,7 +565,8 @@ Usage: foxy-project modules remove [OPTIONS] NAME [GROUP]
 
 Options:
   --name TEXT        Remove only this ref of the module.
-  --delete-checkout  Also remove the checkout directory and its .gitignore
+  --delete-checkout  Also remove the checkout directory, the module's bare
+                     cache under .git/foxy-project/cache/, and its .gitignore
                      line. Refuses a dirty checkout unless --force.
   --force            With --name REF, rewrite the groups that name the ref;
                      with --delete-checkout, delete a dirty checkout as well.

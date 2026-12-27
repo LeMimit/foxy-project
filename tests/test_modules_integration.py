@@ -1236,6 +1236,118 @@ def test_remove_module_delete_checkout_and_dirty_refusal(
     assert "shared" not in read_modules(project).modules
 
 
+def test_remove_delete_checkout_deletes_the_worktree_and_the_cache(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")}),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+        groups={"release": {"shared": "v1", "other": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    cache = cache_path(project, "shared")
+    assert checkout.is_dir()
+    assert cache.is_dir()
+    result = runner.invoke(main, ["modules", "remove", "shared", "--delete-checkout"])
+    assert result.exit_code == 0, result.stderr
+    # both the worktree and the bare cache are gone
+    assert not checkout.exists()
+    assert not cache.exists()
+    assert "deleted checkout vendor/shared" in result.output
+    assert "deleted cache" in result.output
+    # the .gitignore line goes with the module, the other one stays
+    gitignore = (project / ".gitignore").read_text(encoding="utf-8")
+    assert "vendor/shared/" not in gitignore
+    assert "vendor/other/" in gitignore
+    # the module no longer shows in list, and the lock lost its entries
+    result = runner.invoke(main, ["modules", "list"])
+    assert result.exit_code == 0, result.stderr
+    assert "shared" not in result.output
+    assert "other" in result.output
+    assert read_lock(project).shas == {("other", "v1"): remote["second"]}
+
+
+def test_remove_plain_keeps_the_checkout_and_the_cache(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    cache = cache_path(project, "shared")
+    result = runner.invoke(main, ["modules", "remove", "shared"])
+    assert result.exit_code == 0, result.stderr
+    # both the worktree and the cache stay on disk
+    assert checkout.is_dir()
+    assert cache.is_dir()
+    assert "checkout kept at vendor/shared" in result.output
+
+
+def test_readd_after_delete_checkout_syncs_with_a_fresh_cache_clone(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert (
+        runner.invoke(
+            main, ["modules", "remove", "shared", "--delete-checkout"]
+        ).exit_code
+        == 0
+    )
+    checkout = project / "vendor" / "shared"
+    cache = cache_path(project, "shared")
+    assert not checkout.exists()
+    assert not cache.exists()
+    # re-adding the module and syncing clones a fresh cache
+    result = runner.invoke(
+        main,
+        [
+            "modules",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert _git(["rev-parse", "--is-bare-repository"], cache) == "true"
+    assert head_sha(checkout) == remote["first"]
+    assert (checkout / ".git").is_file()
+    assert "vendor/shared/" in (project / ".gitignore").read_text(encoding="utf-8")
+
+
 def test_remove_group_transfers_or_clears_the_default_group(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:

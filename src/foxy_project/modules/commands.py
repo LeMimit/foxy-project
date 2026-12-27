@@ -57,6 +57,14 @@ def _clear_readonly(
     func(path)
 
 
+def _remove_tree(path: Path) -> None:
+    """Delete the directory tree at ``path``, clearing Windows read-only bits."""
+    try:
+        shutil.rmtree(path, onexc=_clear_readonly)
+    except OSError as error:
+        raise click.ClickException(f"could not delete {path}: {error}") from error
+
+
 def _project_root() -> Path:
     return Path.cwd()
 
@@ -426,7 +434,8 @@ def _remove_module(
     force: bool,
     use_tool_name: bool,
 ) -> None:
-    """Delete a whole module: config entry, group mappings, and lock entries."""
+    """Delete a whole module: config entry, group mappings, lock entries, and
+    with --delete-checkout the checkout and the module's bare cache."""
     name = module.name
     checkout = module.path
     config_file = config_writing.config_path(root, use_tool_name=use_tool_name)
@@ -466,13 +475,12 @@ def _remove_module(
         click.echo(f"removed {name} from {LOCK_FILE}")
     if delete_checkout:
         if checkout.exists():
-            try:
-                shutil.rmtree(checkout, onexc=_clear_readonly)
-            except OSError as error:
-                raise click.ClickException(
-                    f"could not delete {checkout}: {error}"
-                ) from error
+            _remove_tree(checkout)
             click.echo(f"deleted checkout {_display_path(root, checkout)}")
+        cache = cache_path(root, name)
+        if cache.exists():
+            _remove_tree(cache)
+            click.echo(f"deleted cache {_display_path(root, cache)}")
         try:
             remove_ignored(root, checkout)
         except WorkspaceError as error:
@@ -626,8 +634,9 @@ def edit_group(group: str, module_pairs: Sequence[str]) -> None:
     "--delete-checkout",
     is_flag=True,
     default=False,
-    help="Also remove the checkout directory and its .gitignore line."
-    " Refuses a dirty checkout unless --force.",
+    help="Also remove the checkout directory, the module's bare cache under"
+    " .git/foxy-project/cache/, and its .gitignore line. Refuses a dirty"
+    " checkout unless --force.",
 )
 @click.option(
     "--force",
@@ -647,8 +656,9 @@ def remove(
     Remove a module, one of its refs, or a group.
 
     Module form: remove NAME drops the module from every group and removes
-    its lock entries; the checkout stays unless --delete-checkout, which
-    refuses a dirty checkout unless --force.
+    its lock entries; the checkout and its bare cache stay unless
+    --delete-checkout, which removes the checkout directory, the module's
+    cache, and the .gitignore line, refusing a dirty checkout unless --force.
 
     Ref form: remove NAME --name REF deletes one ref and its lock entries;
     it refuses while any group still names the ref, unless --force rewrites
