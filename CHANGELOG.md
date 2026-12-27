@@ -3,6 +3,22 @@
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
 
+## 2.8.0
+
+> `2026-12-27`
+
+### New features 🚀
+
+* **init**: add the support of the command ([#92](https://github.com/LeMimit/foxy-project/issues/92))
+* **module**: make possible to edit the default group ([#91](https://github.com/LeMimit/foxy-project/issues/91))
+* **module**: use a bare repository as cache to checkout modules ([#89](https://github.com/LeMimit/foxy-project/issues/89))
+
+### Docs 📚
+
+* improve documentation + rename module + fix two bugs ([#90](https://github.com/LeMimit/foxy-project/issues/90))
+
+Full set of changes: [`2.7.0...2.8.0`](https://github.com/LeMimit/foxy-project/compare/2.7.0...2.8.0)
+
 ## 2.7.0
 
 > `2026-12-20`
