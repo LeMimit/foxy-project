@@ -118,13 +118,13 @@ def ensure_cache(url: str, cache_dir: Path) -> None:
     if valid.returncode != 0 or valid.stdout.strip() != "true":
         raise WorkspaceError(
             f"{cache_dir} is not a valid bare git repository;"
-            " delete it and re-run foxy-project modules sync"
+            " delete it and re-run foxy-project module sync"
         )
     remote = _run(["remote", "get-url", "origin"], cwd=cache_dir)
     if remote.returncode != 0:
         raise WorkspaceError(
             f"{cache_dir} has no origin remote;"
-            " delete it and re-run foxy-project modules sync"
+            " delete it and re-run foxy-project module sync"
         )
     if remote.stdout.strip() != url:
         result = _run(["remote", "set-url", "origin", url], cwd=cache_dir)
@@ -262,7 +262,7 @@ def _readd_worktree(path: Path, sha: str, cache_dir: Path) -> None:
     _check(prune, f"could not prune the worktrees of {cache_dir}")
     result = _run(["worktree", "add", "--detach", str(path), sha], cwd=cache_dir)
     if result.returncode != 0 and path.exists():
-        raise WorkspaceError(f"delete {path} and re-run foxy-project modules sync")
+        raise WorkspaceError(f"delete {path} and re-run foxy-project module sync")
     _check(result, f"could not add the worktree {path} at {sha}")
 
 
@@ -284,7 +284,7 @@ def _switch_worktree(path: Path, sha: str, cache_dir: Path) -> None:
         if git_entry.is_dir():
             # a .git directory is a standalone repository, not a worktree:
             # the legacy full clone
-            raise WorkspaceError(f"delete {path} and re-run foxy-project modules sync")
+            raise WorkspaceError(f"delete {path} and re-run foxy-project module sync")
         if git_entry.exists():
             if _is_worktree_of(path, cache_dir):
                 _checkout_worktree(path, sha)

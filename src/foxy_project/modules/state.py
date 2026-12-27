@@ -131,7 +131,7 @@ def resolve_selected_group(project_root: Path, config: ModulesConfig) -> str:
         if config.default_group is None:
             raise StateError(
                 "no group selected and the configuration sets no"
-                " 'default-group'; create one with foxy-project modules add"
+                " 'default-group'; create one with foxy-project module add"
                 " group GROUP --module NAME=REF"
             )
         return config.default_group

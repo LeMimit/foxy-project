@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""The ``foxy-project modules`` command group."""
+"""The ``foxy-project module`` command group."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def _require_modules_file(root: Path) -> tuple[Path, bool]:
     if path is None:
         raise click.ClickException(
             "no modules section in pyproject.toml or foxy-project.toml;"
-            " run foxy-project modules add first"
+            " run foxy-project module add first"
         )
     return path, path.name == PYPROJECT
 
@@ -160,8 +160,8 @@ def _add_group(root: Path, group: str | None, module_pairs: Sequence[str]) -> No
     """Create or replace one group mapping, covering every declared module."""
     if group is None:
         raise click.ClickException(
-            "modules add group requires a GROUP name:"
-            " foxy-project modules add group GROUP --module NAME=REF"
+            "module add group requires a GROUP name:"
+            " foxy-project module add group GROUP --module NAME=REF"
         )
     config = _load_config()
     mapping = _parse_module_pairs(module_pairs, "modules add group")
@@ -283,7 +283,7 @@ def _add_module(
         except WorkspaceError as error:
             fail(
                 f"{error}; check the ref name, fix the configuration, and re-run"
-                " foxy-project modules add"
+                " foxy-project module add"
             )
     else:
         assert sha is not None  # exactly one of --ref/--sha was checked above
@@ -291,9 +291,7 @@ def _add_module(
     try:
         current = read_lock(root)
     except ModuleConfigError as error:
-        fail(
-            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project modules add"
-        )
+        fail(f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project module add")
     shas = dict(current.shas)
     shas[(name, ref_name)] = locked_sha
     write_lock(Lock(shas), root)
@@ -324,13 +322,12 @@ def _remove_group(
     """Delete one group mapping, transferring or clearing default-group."""
     if group is None:
         raise click.ClickException(
-            "modules remove group requires a GROUP name:"
-            " foxy-project modules remove group GROUP"
+            "module remove group requires a GROUP name:"
+            " foxy-project module remove group GROUP"
         )
     if ref_name is not None or delete_checkout:
         raise click.ClickException(
-            "--name and --delete-checkout are not used with"
-            " 'modules remove group GROUP'"
+            "--name and --delete-checkout are not used with 'module remove group GROUP'"
         )
     config = _load_config()
     if group not in config.groups:
@@ -372,7 +369,7 @@ def _remove_ref(
     if len(module.refs) == 1:
         raise click.ClickException(
             f"{ref_name!r} is the last ref of module {name!r}; run foxy-project"
-            f" modules remove {name} to remove the whole module"
+            f" module remove {name} to remove the whole module"
         )
     if delete_checkout:
         raise click.ClickException(
@@ -399,7 +396,7 @@ def _remove_ref(
         except ModuleConfigError as error:
             raise click.ClickException(
                 f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project"
-                " modules remove"
+                " module remove"
             ) from error
     try:
         config_writing.remove_ref(root, name, ref_name, use_tool_name=use_tool_name)
@@ -447,7 +444,7 @@ def _remove_module(
         except ModuleConfigError as error:
             raise click.ClickException(
                 f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project"
-                " modules remove"
+                " module remove"
             ) from error
     if delete_checkout and checkout.exists():
         try:
@@ -493,11 +490,11 @@ def _remove_module(
 
 
 @click.group(help="Manage vendored git modules declared in the project configuration.")
-def modules() -> None:
+def module() -> None:
     pass
 
 
-@modules.command(
+@module.command(
     name="add",
     help="Add or update a module ref, or a group with 'add group GROUP'.",
 )
@@ -559,8 +556,8 @@ def add(
             # either a missing GROUP argument or a module actually named 'group'
             # adding a ref, which always carries --name
             raise click.ClickException(
-                "modules add group requires a GROUP name:"
-                " foxy-project modules add group GROUP --module NAME=REF"
+                "module add group requires a GROUP name:"
+                " foxy-project module add group GROUP --module NAME=REF"
             )
     _add_module(
         root=_project_root(),
@@ -576,7 +573,7 @@ def add(
     )
 
 
-@modules.group(name="edit", help="Edit group mappings.")
+@module.group(name="edit", help="Edit group mappings.")
 def edit() -> None:
     pass
 
@@ -623,7 +620,7 @@ def edit_group(group: str, module_pairs: Sequence[str]) -> None:
     click.echo(f"edited group {group!r}: {entries}")
 
 
-@modules.command(
+@module.command(
     name="remove",
     help="Remove a module, one of its refs, or a group with 'remove group GROUP'.",
 )
@@ -673,16 +670,14 @@ def remove(
         return
     if group is not None:
         raise click.ClickException(
-            f"{group!r} is only used with 'modules remove group GROUP'"
+            f"{group!r} is only used with 'module remove group GROUP'"
         )
     config = _load_config()
     module = config.modules.get(name)
     if module is None:
         message = f"no module {name!r} in the project configuration"
         if name == "group":
-            message += (
-                "; to remove a group, run foxy-project modules remove group GROUP"
-            )
+            message += "; to remove a group, run foxy-project module remove group GROUP"
         raise click.ClickException(message)
     _, use_tool_name = _require_modules_file(root)
     if ref_name is not None:
@@ -693,7 +688,7 @@ def remove(
         _remove_module(root, config, module, delete_checkout, force, use_tool_name)
 
 
-@modules.command(name="lock", help="Resolve config refs into foxy-project.lock.")
+@module.command(name="lock", help="Resolve config refs into foxy-project.lock.")
 @click.argument("name", required=False)
 def lock(name: str | None) -> None:
     """
@@ -710,7 +705,7 @@ def lock(name: str | None) -> None:
         current = read_lock(root)
     except ModuleConfigError as error:
         raise click.ClickException(
-            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project modules lock"
+            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project module lock"
         ) from error
     if name is None:
         shas: dict[tuple[str, str], str] = {}
@@ -735,7 +730,7 @@ def lock(name: str | None) -> None:
     write_lock(Lock(shas), root)
 
 
-@modules.command(
+@module.command(
     name="sync",
     help="Materialize checkouts for the selected or named group.",
 )
@@ -767,13 +762,13 @@ def sync(group: str | None) -> None:
         raise click.ClickException(str(error)) from error
     if not (root / LOCK_FILE).exists():
         raise click.ClickException(
-            f"{LOCK_FILE} is missing; run foxy-project modules lock first"
+            f"{LOCK_FILE} is missing; run foxy-project module lock first"
         )
     try:
         current = read_lock(root)
     except ModuleConfigError as error:
         raise click.ClickException(
-            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project modules lock"
+            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project module lock"
         ) from error
     mapping = config.groups[selected]
     problems: list[str] = []
@@ -781,7 +776,7 @@ def sync(group: str | None) -> None:
         if (module.name, mapping[module.name]) not in current.shas:
             problems.append(
                 f"{module.name}: {LOCK_FILE} has no entry for ref"
-                f" {mapping[module.name]!r}; run foxy-project modules lock"
+                f" {mapping[module.name]!r}; run foxy-project module lock"
             )
     if problems:
         for problem in problems:
@@ -839,7 +834,7 @@ def _verify_checkout(
         return [
             (
                 f"{module.name}: checkout {display} is missing;"
-                " run foxy-project modules sync"
+                " run foxy-project module sync"
             )
         ]
     try:
@@ -851,7 +846,7 @@ def _verify_checkout(
         problems.append(
             f"{module.name}: checkout {display} is at {head}, the selection"
             f" expects {locked_sha} for ref {ref_name!r};"
-            " run foxy-project modules sync"
+            " run foxy-project module sync"
         )
     if is_dirty(module.path):
         click.echo(f"warning: the checkout {display} has uncommitted changes", err=True)
@@ -868,7 +863,7 @@ def _verify_checkout(
     return problems
 
 
-@modules.command(
+@module.command(
     name="check",
     help="Verify the active selection against the lock file.",
 )
@@ -905,7 +900,7 @@ def check(do_sync: bool) -> None:
         current = read_lock(root)
     except ModuleConfigError as error:
         raise click.ClickException(
-            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project modules lock"
+            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project module lock"
         ) from error
     mapping = config.groups[selected]
     problems: list[str] = []
@@ -915,7 +910,7 @@ def check(do_sync: bool) -> None:
         if locked_sha is None:
             problems.append(
                 f"{module.name}: {LOCK_FILE} has no entry for ref"
-                f" {ref_name!r}; run foxy-project modules lock"
+                f" {ref_name!r}; run foxy-project module lock"
             )
             continue
         if do_sync and _needs_sync(module, locked_sha):
@@ -948,7 +943,7 @@ def _list_groups(config: ModulesConfig, selected: str | None) -> None:
         click.echo(f"group {group!r}{marker}: {entries}")
 
 
-@modules.command(
+@module.command(
     name="list",
     help="Show each module ref, or every group mapping with --groups.",
 )
@@ -983,7 +978,7 @@ def list_modules(groups: bool) -> None:
         current = read_lock(root)
     except ModuleConfigError as error:
         raise click.ClickException(
-            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project modules lock"
+            f"{error}; fix or remove {LOCK_FILE}, then re-run foxy-project module lock"
         ) from error
     mapping = config.groups.get(selected, {}) if selected is not None else {}
     headers = ("name", "ref", "pin", "path", "status")
@@ -1018,4 +1013,4 @@ def list_modules(groups: bool) -> None:
     if selected is not None:
         click.echo(f"selected group: {selected}")
     else:
-        click.echo("no group selected; run foxy-project modules sync GROUP")
+        click.echo("no group selected; run foxy-project module sync GROUP")

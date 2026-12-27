@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import subprocess
+import sys
 
 from datetime import date
 
@@ -16,6 +18,7 @@ import pytest
 from click.testing import CliRunner
 
 from foxy_project.__main__ import cli as main
+from foxy_project.changelog.changelog import _print_changelog
 
 
 # pylint: disable=redefined-outer-name
@@ -397,6 +400,24 @@ def test_option_stdout(runner, open_changelog):
         result.output
         == "<!-- markdownlint-disable MD024 -->\n# Changelog\n<!-- markdownlint-enable MD024 -->\n"
     )
+
+
+def test_print_changelog_escapes_non_utf8_stdout(monkeypatch):
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    _print_changelog("### New features 🚀\n")
+    stream.flush()
+    assert b"\\U0001f680" in buffer.getvalue()
+
+
+def test_print_changelog_keeps_utf8_stdout(monkeypatch):
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", stream)
+    _print_changelog("### New features 🚀\n")
+    stream.flush()
+    assert "🚀".encode() in buffer.getvalue()
 
 
 @pytest.mark.parametrize(

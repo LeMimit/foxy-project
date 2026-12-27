@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 
 
 logger = logging.getLogger(__name__)
@@ -274,12 +275,28 @@ def changelog(
     )
 
     if stdout:
-        print(changelog)
+        _print_changelog(changelog)
     else:
         _write_changelog(output=configuration.output, changelog=changelog)
 
 
 PATTERN = "<!-- foxy-changelog-above -->"
+
+
+def _print_changelog(changelog: str) -> None:
+    """Print the changelog without crashing on consoles that cannot encode it.
+
+    Windows consoles often use a legacy code page such as cp1252, which cannot
+    encode the emoji the changelog holds. Escaping the unencodable characters
+    keeps the output readable instead of raising UnicodeEncodeError.
+    """
+
+    encoding = (getattr(sys.stdout, "encoding", None) or "").lower().replace("-", "")
+    if encoding and encoding != "utf8":
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
+    print(changelog)
 
 
 def _write_changelog(output: Path, changelog: Any) -> None:
