@@ -24,6 +24,14 @@ If you use pipx instead, run `pipx install foxy-project`.
 
 ## Quickstart
 
+Initialize the project at the repository root:
+
+```console
+foxy-project init
+```
+
+Foxy-project resolves the configuration defaults, shows them, and writes `foxy-project.toml` once you confirm.
+
 Generate the changelog from the commit history:
 
 ```console
@@ -61,6 +69,7 @@ Foxy-project works with any git repository, Python or not.
 
 ### How-to guides
 
+- [Initialize a project](docs/how-to/initialize-a-project.md)
 - [Add a module](docs/how-to/add-a-module.md)
 - [Remove a module](docs/how-to/remove-a-module.md)
 - [Switch module versions](docs/how-to/switch-module-versions.md)
