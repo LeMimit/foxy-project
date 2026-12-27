@@ -95,10 +95,10 @@ Foxy-project works with any git repository, Python or not.
 Install [`uv`](https://astral.sh/uv/) and use the provided justfile:
 
 ```console
-just install    # install all dependencies
-just test       # run tests
-just lint       # run linting
-just type-check # run type checking
+just install                # install all dependencies
+just test                   # run tests
+just lint                   # lint every file with pre-commit
+just lint src/foxy_project  # lint specific files
 ```
 
 ## License
