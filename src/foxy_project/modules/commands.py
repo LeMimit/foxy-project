@@ -29,6 +29,7 @@ from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.lock import write_lock
 from foxy_project.modules.workspace import WorkspaceError
+from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_ignored
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
@@ -781,7 +782,9 @@ def sync(group: str | None) -> None:
         ref_name = mapping[module.name]
         sha = current.shas[(module.name, ref_name)]
         try:
-            materialize_checkout(module.url, sha, module.path)
+            materialize_checkout(
+                module.url, sha, module.path, cache_path(root, module.name)
+            )
             ensure_ignored(root, module.path)
         except WorkspaceError as error:
             errors.append(f"{module.name}: {error}")
@@ -907,7 +910,9 @@ def check(do_sync: bool) -> None:
             continue
         if do_sync and _needs_sync(module, locked_sha):
             try:
-                materialize_checkout(module.url, locked_sha, module.path)
+                materialize_checkout(
+                    module.url, locked_sha, module.path, cache_path(root, module.name)
+                )
                 ensure_ignored(root, module.path)
             except WorkspaceError as error:
                 problems.append(f"{module.name}: {error}")

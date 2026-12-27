@@ -200,60 +200,114 @@ def is_dirty(path: Path) -> bool:
     return bool(result.stdout.strip())
 
 
-def _fetch_locked_sha(url: str, sha: str, path: Path) -> None:
+def _gitdir_target(path: Path) -> Path | None:
     """
-    Fetch the locked sha into the checkout, shallow first.
+    The gitdir ``path``'s ``.git`` file points at, None when unusable.
 
-    Tries ``git fetch --depth 1 origin <sha>``; when the server refuses it,
-    falls back to a full ``git fetch origin`` on the same clone. A sha that is
-    still unreachable afterwards is an error naming the url.
+    Git writes ``gitdir: <target>`` into a worktree's ``.git`` file; a
+    relative target resolves against ``path``.
     """
-    result = _run(["fetch", "--depth", "1", "origin", sha], cwd=path)
-    if result.returncode != 0:
-        logger.debug("shallow fetch of %s failed, falling back to a full fetch", sha)
-        full = _run(["fetch", "origin"], cwd=path)
-        _check(full, f"could not fetch from {url}")
-    verify = _run(["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], cwd=path)
-    if verify.returncode != 0:
-        raise WorkspaceError(f"commit {sha} is unreachable from {url}")
+    git_file = path / ".git"
+    if not git_file.is_file():
+        return None
+    try:
+        text = git_file.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    prefix = "gitdir:"
+    if not text.startswith(prefix):
+        return None
+    target = text[len(prefix) :].strip()
+    if not target:
+        return None
+    gitdir = Path(target)
+    return gitdir if gitdir.is_absolute() else path / gitdir
 
 
-def materialize_checkout(url: str, sha: str, path: Path) -> None:
+def _is_worktree_of(path: Path, cache_dir: Path) -> bool:
     """
-    Materialize the checkout of ``sha`` from ``url`` at ``path``, detached.
+    True when ``path`` is a worktree registered under ``cache_dir``.
 
-    Idempotent. A missing path is initialized, given the ``origin`` remote,
-    and fetched shallow-first with a full-fetch fallback. A present path is
-    refused when dirty; otherwise the locked sha is fetched with the same
-    fallback and HEAD is detached on it only when it differs.
+    The ``.git`` file must point at a gitdir inside the cache's
+    ``worktrees`` directory, and that gitdir must exist.
     """
-    path = Path(path)
-    if not path.exists():
-        path.mkdir(parents=True, exist_ok=True)
-        _check(_run(["init", "-q"], cwd=path), f"could not initialize {path}")
-        _check(
-            _run(["remote", "add", "origin", url], cwd=path),
-            f"could not add remote {url} to {path}",
-        )
-        _fetch_locked_sha(url, sha, path)
-        _check(
-            _run(["checkout", "--detach", sha], cwd=path),
-            f"could not detach {path} at {sha}",
-        )
-        return
-    if not (path / ".git").exists():
-        raise WorkspaceError(f"{path} exists but is not a git repository")
+    gitdir = _gitdir_target(path)
+    if gitdir is None or not gitdir.is_dir():
+        return False
+    return gitdir.resolve().is_relative_to((cache_dir / "worktrees").resolve())
+
+
+def _checkout_worktree(path: Path, sha: str) -> None:
+    """Detach the valid worktree at ``path`` on ``sha``; refuse a dirty tree."""
     if is_dirty(path):
         raise WorkspaceError(
             f"refusing to move the dirty checkout {path}; "
             "commit or stash the changes first"
         )
-    _fetch_locked_sha(url, sha, path)
     if head_sha(path) != sha:
-        _check(
-            _run(["checkout", "--detach", sha], cwd=path),
-            f"could not detach {path} at {sha}",
-        )
+        result = _run(["checkout", "--detach", sha], cwd=path)
+        _check(result, f"could not detach {path} at {sha}")
+
+
+def _readd_worktree(path: Path, sha: str, cache_dir: Path) -> None:
+    """
+    Prune stale registrations, then add a detached worktree at ``path``.
+
+    Prune clears a registration whose directory was deleted by hand, so the
+    re-add works. A directory git refuses to overwrite — contents under a
+    broken ``.git`` file — is not deleted: the error names the path and the
+    delete fix.
+    """
+    prune = _run(["worktree", "prune"], cwd=cache_dir)
+    _check(prune, f"could not prune the worktrees of {cache_dir}")
+    result = _run(["worktree", "add", "--detach", str(path), sha], cwd=cache_dir)
+    if result.returncode != 0 and path.exists():
+        raise WorkspaceError(f"delete {path} and re-run foxy-project modules sync")
+    _check(result, f"could not add the worktree {path} at {sha}")
+
+
+def _switch_worktree(path: Path, sha: str, cache_dir: Path) -> None:
+    """
+    Bring the checkout at ``path`` to ``sha`` through the cache's worktrees.
+
+    A missing path is added as a detached worktree, pruning any stale
+    registration first. A valid worktree of this cache is checked out only
+    when HEAD differs. A ``.git`` directory — the legacy 2.7.0 full clone —
+    is refused without auto-deletion, and so is a non-empty directory with
+    no ``.git`` file; a broken ``.git`` file is pruned and re-added, which
+    git refuses over existing contents with the delete-and-rerun error.
+    """
+    if path.is_file():
+        raise WorkspaceError(f"{path} exists but is not a git repository")
+    if path.exists():
+        git_entry = path / ".git"
+        if git_entry.is_dir():
+            # a .git directory is a standalone repository, not a worktree:
+            # the legacy full clone
+            raise WorkspaceError(f"delete {path} and re-run foxy-project modules sync")
+        if git_entry.exists():
+            if _is_worktree_of(path, cache_dir):
+                _checkout_worktree(path, sha)
+                return
+        elif any(path.iterdir()):
+            raise WorkspaceError(f"{path} exists but is not a git repository")
+    _readd_worktree(path, sha, cache_dir)
+
+
+def materialize_checkout(url: str, sha: str, path: Path, cache_dir: Path) -> None:
+    """
+    Materialize the checkout of ``sha`` from ``url`` at ``path``, detached.
+
+    Idempotent and cache-first: ``ensure_cache`` creates or repairs the bare
+    cache, ``ensure_sha`` guarantees the commit is present — no fetch when
+    the sha already is, which is what makes group switching offline — then
+    the worktree at ``path`` is switched to the sha. Never moves to a newer
+    commit than the locked sha.
+    """
+    path = Path(path)
+    ensure_cache(url, cache_dir)
+    ensure_sha(cache_dir, url, sha)
+    _switch_worktree(path, sha, cache_dir)
 
 
 def is_tracked(project_root: Path, path: Path) -> bool:

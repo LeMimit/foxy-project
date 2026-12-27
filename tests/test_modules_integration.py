@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 
 from pathlib import Path
-from subprocess import CompletedProcess
 
 import pytest
 
@@ -250,7 +250,11 @@ def test_materialize_first_checkout_detaches_at_sha(
     bare = remote["bare"]
     assert isinstance(bare, Path)
     checkout = tmp_path / "vendor" / "mod"
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    cache = tmp_path / "cache" / "mod.git"
+    materialize_checkout(str(bare), str(remote["first"]), checkout, cache)
+    # the cache is a bare repository, the checkout a worktree and not a clone
+    assert _git(["rev-parse", "--is-bare-repository"], cache) == "true"
+    assert (checkout / ".git").is_file()
     assert head_sha(checkout) == remote["first"]
     assert (checkout / "file.txt").read_text(encoding="utf-8") == "one"
     assert _git(["rev-parse", "--abbrev-ref", "HEAD"], checkout) == "HEAD"
@@ -262,8 +266,9 @@ def test_materialize_rerun_is_a_noop_when_aligned(
     bare = remote["bare"]
     assert isinstance(bare, Path)
     checkout = tmp_path / "checkout"
-    materialize_checkout(str(bare), str(remote["second"]), checkout)
-    materialize_checkout(str(bare), str(remote["second"]), checkout)
+    cache = tmp_path / "cache" / "mod.git"
+    materialize_checkout(str(bare), str(remote["second"]), checkout, cache)
+    materialize_checkout(str(bare), str(remote["second"]), checkout, cache)
     assert head_sha(checkout) == remote["second"]
     assert not is_dirty(checkout)
 
@@ -274,35 +279,28 @@ def test_materialize_moves_to_older_locked_sha(
     bare = remote["bare"]
     assert isinstance(bare, Path)
     checkout = tmp_path / "checkout"
-    materialize_checkout(str(bare), str(remote["second"]), checkout)
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    cache = tmp_path / "cache" / "mod.git"
+    materialize_checkout(str(bare), str(remote["second"]), checkout, cache)
+    materialize_checkout(str(bare), str(remote["first"]), checkout, cache)
     assert head_sha(checkout) == remote["first"]
     assert (checkout / "file.txt").read_text(encoding="utf-8") == "one"
 
 
-def test_materialize_falls_back_to_full_fetch(
-    remote: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_materialize_reports_a_failed_fetch_naming_the_url(
+    remote: dict[str, object], tmp_path: Path
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
-    real_run = workspace._run
-
-    def refuse_shallow(args: list[str], cwd: Path) -> CompletedProcess[str]:
-        result = real_run(args, cwd)
-        if "fetch" in args and "--depth" in args:
-            return CompletedProcess(
-                args=args,
-                returncode=128,
-                stdout="",
-                stderr="fatal: server does not allow fetching that sha",
-            )
-        return result
-
-    monkeypatch.setattr(workspace, "_run", refuse_shallow)
     checkout = tmp_path / "checkout"
-    # an ancestor sha: only a full fetch guarantees it is present
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
-    assert head_sha(checkout) == remote["first"]
+    cache = tmp_path / "cache" / "mod.git"
+    _git(["clone", "--bare", "--quiet", str(bare), str(cache)], tmp_path)
+    # origin equals the configured url, so ensure_cache keeps it, and points
+    # at a dead path: the fetch must fail and be reported
+    dead = tmp_path / "dead.git"
+    _git(["remote", "set-url", "origin", str(dead)], cache)
+    bogus = "0" * 40
+    with pytest.raises(WorkspaceError, match="could not fetch from"):
+        materialize_checkout(str(dead), bogus, checkout, cache)
 
 
 def test_materialize_refuses_dirty_checkout(
@@ -311,10 +309,11 @@ def test_materialize_refuses_dirty_checkout(
     bare = remote["bare"]
     assert isinstance(bare, Path)
     checkout = tmp_path / "checkout"
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    cache = tmp_path / "cache" / "mod.git"
+    materialize_checkout(str(bare), str(remote["first"]), checkout, cache)
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
     with pytest.raises(WorkspaceError, match=re.escape(str(checkout))):
-        materialize_checkout(str(bare), str(remote["second"]), checkout)
+        materialize_checkout(str(bare), str(remote["second"]), checkout, cache)
     assert head_sha(checkout) == remote["first"]
 
 
@@ -323,18 +322,101 @@ def test_materialize_errors_on_unreachable_sha_naming_the_url(
 ) -> None:
     bare = remote["bare"]
     assert isinstance(bare, Path)
+    checkout = tmp_path / "checkout"
+    cache = tmp_path / "cache" / "mod.git"
     bogus = "0" * 40
     with pytest.raises(WorkspaceError, match=re.escape(str(bare))) as exc_info:
-        materialize_checkout(str(bare), bogus, tmp_path / "checkout")
+        materialize_checkout(str(bare), bogus, checkout, cache)
     assert bogus in str(exc_info.value)
+    # the unreachable sha stops the sync: no checkout is materialized
+    assert not checkout.exists()
 
 
-def test_materialize_refuses_existing_non_repo_path(tmp_path: Path) -> None:
+def test_materialize_refuses_existing_non_repo_path(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "file.txt").write_text("x", encoding="utf-8")
+    cache = tmp_path / "cache" / "mod.git"
     with pytest.raises(WorkspaceError, match="not a git repository"):
-        materialize_checkout("https://example.com/x.git", "0" * 40, plain)
+        materialize_checkout(str(bare), str(remote["first"]), plain, cache)
+
+
+def test_materialize_refuses_a_legacy_full_clone(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    checkout = tmp_path / "checkout"
+    _git(["clone", "--quiet", str(bare), str(checkout)], tmp_path)
+    cache = tmp_path / "cache" / "mod.git"
+    with pytest.raises(WorkspaceError) as exc_info:
+        materialize_checkout(str(bare), str(remote["first"]), checkout, cache)
+    message = str(exc_info.value)
+    assert str(checkout) in message
+    assert "delete" in message
+    assert "re-run foxy-project modules sync" in message
+    # the legacy clone is left untouched: no auto-deletion
+    assert (checkout / ".git").is_dir()
+
+
+def test_gitdir_target_parses_the_dot_git_file(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    # no .git file, or one that is not a gitdir pointer: no target
+    assert workspace._gitdir_target(checkout) is None
+    (checkout / ".git").write_text("garbage", encoding="utf-8")
+    assert workspace._gitdir_target(checkout) is None
+    # an absolute target is kept, a relative one resolves against the checkout
+    absolute = tmp_path / "somewhere" / "else"
+    (checkout / ".git").write_text(f"gitdir: {absolute}", encoding="utf-8")
+    assert workspace._gitdir_target(checkout) == absolute
+    (checkout / ".git").write_text("gitdir: rel-target", encoding="utf-8")
+    assert workspace._gitdir_target(checkout) == checkout / "rel-target"
+
+
+def test_is_worktree_of_requires_an_existing_gitdir_inside_the_cache(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "cache.git"
+    checkout = tmp_path / "checkout"
+    worktrees = cache / "worktrees" / "mod"
+    worktrees.mkdir(parents=True)
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {worktrees}", encoding="utf-8")
+    assert workspace._is_worktree_of(checkout, cache) is True
+    # the gitdir is gone: the pointer dangles, not a worktree anymore
+    shutil.rmtree(worktrees)
+    assert workspace._is_worktree_of(checkout, cache) is False
+    # a pointer outside the cache is not a worktree of it either
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {outside}", encoding="utf-8")
+    assert workspace._is_worktree_of(checkout, cache) is False
+
+
+def test_materialize_refuses_to_overwrite_a_broken_worktree(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    checkout = tmp_path / "checkout"
+    cache = tmp_path / "cache" / "mod.git"
+    materialize_checkout(str(bare), str(remote["first"]), checkout, cache)
+    # the gitdir inside the cache is gone: the .git file dangles, the
+    # worktree is broken, but its contents must not be overwritten
+    line = (checkout / ".git").read_text(encoding="utf-8")
+    shutil.rmtree(Path(line.removeprefix("gitdir:").strip()))
+    with pytest.raises(WorkspaceError) as exc_info:
+        materialize_checkout(str(bare), str(remote["second"]), checkout, cache)
+    message = str(exc_info.value)
+    assert str(checkout) in message
+    assert "delete" in message
+    # git refuses to re-add over the directory: it is left untouched
+    assert (checkout / "file.txt").exists()
 
 
 def test_ensure_ignored_appends_once_and_creates_file(tmp_path: Path) -> None:
@@ -1136,7 +1218,9 @@ def test_remove_module_delete_checkout_and_dirty_refusal(
         default_group="release",
     )
     checkout = project / "vendor" / "shared"
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    materialize_checkout(
+        str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
+    )
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
     result = runner.invoke(main, ["modules", "remove", "shared", "--delete-checkout"])
     assert result.exit_code == 1
@@ -1213,7 +1297,9 @@ def test_sync_bare_uses_state_then_default_group(
     assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
     assert head_sha(checkout) == remote["second"]
     # drift: the recorded state wins over default-group on a bare sync
-    materialize_checkout(str(bare), str(remote["first"]), checkout)
+    materialize_checkout(
+        str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
+    )
     result = runner.invoke(main, ["modules", "sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["second"]
@@ -1264,6 +1350,160 @@ def test_sync_dirty_checkout_refuses_after_recording_the_group(
         project / ".git" / "foxy-project" / "state.toml"
     ).read_text(encoding="utf-8")
     assert head_sha(checkout) == remote["first"]
+
+
+def test_sync_creates_the_cache_and_a_worktree_not_a_clone(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "shared"
+    cache = cache_path(project, "shared")
+    # the cache is a bare repository, the checkout a worktree and not a clone
+    assert _git(["rev-parse", "--is-bare-repository"], cache) == "true"
+    assert (checkout / ".git").is_file()
+    assert head_sha(checkout) == remote["first"]
+    # the parent sees the path as untracked and ignores it
+    assert is_tracked(project, checkout) is False
+    assert "vendor/shared/" in (project / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_sync_resync_is_a_noop_with_an_unreachable_remote(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    spec = {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})}
+    groups = {"release": {"shared": "v1"}}
+    _write_modules_config(project, spec, groups=groups, default_group="release")
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    # the remote becomes unreachable: the sha is cached, so the aligned
+    # resync must succeed without a fetch — a silent fetch would fail
+    dead = str(project / "dead.git")
+    _write_modules_config(
+        project,
+        {"shared": (dead, "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups=groups,
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["first"]
+
+
+def test_sync_switches_group_offline_to_an_older_locked_sha(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    refs = {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")}
+    groups = {"release": {"shared": "v1"}, "dev": {"shared": "v2"}}
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", refs)},
+        groups=groups,
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
+    assert head_sha(checkout) == remote["second"]
+    # the remote becomes unreachable: both shas are cached, so switching
+    # back to the older sha detaches offline — a fetch would fail
+    dead = str(project / "dead.git")
+    _write_modules_config(
+        project,
+        {"shared": (dead, "vendor/shared", refs)},
+        groups=groups,
+        default_group="release",
+    )
+    result = runner.invoke(main, ["modules", "sync", "release"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["first"]
+
+
+def test_sync_prunes_and_readds_a_deleted_worktree_directory(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    shutil.rmtree(checkout)
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 0, result.stderr
+    # the stale registration is pruned and the worktree re-added at the sha
+    assert head_sha(checkout) == remote["first"]
+    assert (checkout / ".git").is_file()
+
+
+def test_sync_refuses_a_legacy_clone_at_the_module_path(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    _git(["clone", "--quiet", str(bare), str(checkout)], project)
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 1
+    assert "delete" in result.stderr
+    assert str(checkout) in result.stderr
+    assert "modules sync" in result.stderr
+    # the legacy clone is left untouched: no auto-deletion
+    assert (checkout / ".git").is_dir()
+
+
+def test_sync_refuses_to_overwrite_a_broken_worktree(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    checkout = project / "vendor" / "shared"
+    # the gitdir inside the cache is gone: the .git file dangles, the
+    # worktree is broken, but its contents must not be overwritten
+    line = (checkout / ".git").read_text(encoding="utf-8")
+    shutil.rmtree(Path(line.removeprefix("gitdir:").strip()))
+    result = runner.invoke(main, ["modules", "sync"])
+    assert result.exit_code == 1
+    assert "delete" in result.stderr
+    assert str(checkout) in result.stderr
+    assert "modules sync" in result.stderr
+    # git refuses to re-add over the directory: it is left untouched
+    assert (checkout / "file.txt").exists()
 
 
 def test_sync_without_a_lock_entry_fails_before_materializing(
@@ -1343,7 +1583,9 @@ def test_check_verifies_the_active_selection_only(
     )
     assert runner.invoke(main, ["modules", "check"]).exit_code == 0
     # a drifted checkout of the selected ref fails
-    materialize_checkout(str(bare), str(remote["second"]), checkout)
+    materialize_checkout(
+        str(bare), str(remote["second"]), checkout, cache_path(project, "shared")
+    )
     result = runner.invoke(main, ["modules", "check"])
     assert result.exit_code == 1
     assert "the selection expects" in result.stderr
