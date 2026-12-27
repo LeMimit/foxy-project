@@ -358,7 +358,7 @@ def test_materialize_refuses_a_legacy_full_clone(
     message = str(exc_info.value)
     assert str(checkout) in message
     assert "delete" in message
-    assert "re-run foxy-project modules sync" in message
+    assert "re-run foxy-project module sync" in message
     # the legacy clone is left untouched: no auto-deletion
     assert (checkout / ".git").is_dir()
 
@@ -546,7 +546,7 @@ def test_lock_resolves_ref_and_sha_pins(
             ),
         },
     )
-    result = runner.invoke(main, ["modules", "lock"])
+    result = runner.invoke(main, ["module", "lock"])
     assert result.exit_code == 0, result.stderr
     lock = read_lock(project)
     assert lock.shas == {
@@ -571,7 +571,7 @@ def test_lock_resolves_every_ref_of_a_module(
             )
         },
     )
-    result = runner.invoke(main, ["modules", "lock"])
+    result = runner.invoke(main, ["module", "lock"])
     assert result.exit_code == 0, result.stderr
     assert read_lock(project).shas == {
         ("multi", "one"): remote["first"],
@@ -591,10 +591,10 @@ def test_lock_name_updates_one_module_and_keeps_the_rest(
             "two": (str(bare), "vendor/two", {"v1": ("ref", "v0.2.0")}),
         },
     )
-    result = runner.invoke(main, ["modules", "lock", "one"])
+    result = runner.invoke(main, ["module", "lock", "one"])
     assert result.exit_code == 0, result.stderr
     assert read_lock(project).shas == {("one", "v1"): remote["first"]}
-    result = runner.invoke(main, ["modules", "lock", "two"])
+    result = runner.invoke(main, ["module", "lock", "two"])
     assert result.exit_code == 0, result.stderr
     assert read_lock(project).shas == {
         ("one", "v1"): remote["first"],
@@ -611,13 +611,13 @@ def test_lock_name_drops_stale_refs_of_the_module_and_keeps_other_modules(
         project,
         {"mod": (str(bare), "vendor/mod", {"one": ("ref", "v1.0.0")})},
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     (project / LOCK_FILE).write_text(
         f'[modules.mod.stale]\nsha = "{remote["second"]}"\n\n'
         f'[modules.other.keep]\nsha = "{remote["first"]}"\n',
         encoding="utf-8",
     )
-    result = runner.invoke(main, ["modules", "lock", "mod"])
+    result = runner.invoke(main, ["module", "lock", "mod"])
     assert result.exit_code == 0, result.stderr
     assert read_lock(project).shas == {
         ("mod", "one"): remote["first"],
@@ -630,7 +630,7 @@ def test_lock_unknown_name_exits_1(runner: CliRunner, project: Path) -> None:
         project,
         {"one": ("https://example.com/one.git", "vendor/one", {"v1": ("ref", "v1")})},
     )
-    result = runner.invoke(main, ["modules", "lock", "nope"])
+    result = runner.invoke(main, ["module", "lock", "nope"])
     assert result.exit_code == 1
 
 
@@ -642,7 +642,7 @@ def test_add_new_module_writes_config_lock_and_default_group(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -695,7 +695,7 @@ def test_add_re_adds_changed_pin_in_place_and_updates_every_group(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -717,7 +717,7 @@ def test_add_re_adds_changed_pin_in_place_and_updates_every_group(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -755,7 +755,7 @@ def test_add_url_and_path_must_match_the_existing_module(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -773,7 +773,7 @@ def test_add_url_and_path_must_match_the_existing_module(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -802,13 +802,13 @@ def test_add_unknown_ref_rolls_back_config_and_lock_byte_identical(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     config_before = (project / "pyproject.toml").read_bytes()
     lock_before = (project / LOCK_FILE).read_bytes()
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -835,7 +835,7 @@ def test_add_failure_on_a_new_module_removes_the_created_files(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "fresh",
             "--name",
@@ -861,7 +861,7 @@ def test_add_validates_name_and_pin_options(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--ref",
@@ -874,13 +874,13 @@ def test_add_validates_name_and_pin_options(
     )
     assert result.exit_code == 1
     assert "--name REFNAME" in result.stderr
-    result = runner.invoke(main, ["modules", "add", "shared", "--name", "v1"])
+    result = runner.invoke(main, ["module", "add", "shared", "--name", "v1"])
     assert result.exit_code == 1
     assert "exactly one of --ref or --sha" in result.stderr
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -894,7 +894,7 @@ def test_add_validates_name_and_pin_options(
     assert result.exit_code == 1
     assert "exactly one of --ref or --sha" in result.stderr
     result = runner.invoke(
-        main, ["modules", "add", "shared", "--name", "v1", "--ref", "v1.0.0"]
+        main, ["module", "add", "shared", "--name", "v1", "--ref", "v1.0.0"]
     )
     assert result.exit_code == 1
     assert "--url and --path are required" in result.stderr
@@ -908,7 +908,7 @@ def test_add_pyproject_flag_targets_pyproject_and_keeps_one_file(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -930,7 +930,7 @@ def test_add_pyproject_flag_targets_pyproject_and_keeps_one_file(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -967,7 +967,7 @@ def test_add_refuses_splitting_the_modules_section_across_files(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -997,7 +997,7 @@ def test_add_group_creates_and_replaces_the_mapping(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "group",
             "release",
@@ -1013,7 +1013,7 @@ def test_add_group_creates_and_replaces_the_mapping(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "group",
             "release",
@@ -1028,7 +1028,7 @@ def test_add_group_creates_and_replaces_the_mapping(
     # a partial mapping fails: the group must name every module
     config_before = (project / "pyproject.toml").read_bytes()
     result = runner.invoke(
-        main, ["modules", "add", "group", "dev", "--module", "shared=v1"]
+        main, ["module", "add", "group", "dev", "--module", "shared=v1"]
     )
     assert result.exit_code == 1
     assert "must name every module" in result.stderr
@@ -1038,7 +1038,7 @@ def test_add_group_creates_and_replaces_the_mapping(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "group",
             "dev",
@@ -1053,7 +1053,7 @@ def test_add_group_creates_and_replaces_the_mapping(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "group",
             "dev",
@@ -1090,7 +1090,7 @@ def test_edit_group_updates_only_the_named_modules(
         default_group="release",
     )
     result = runner.invoke(
-        main, ["modules", "edit", "group", "release", "--module", "shared=v2"]
+        main, ["module", "edit", "group", "release", "--module", "shared=v2"]
     )
     assert result.exit_code == 0, result.stderr
     config = read_modules(project)
@@ -1100,19 +1100,19 @@ def test_edit_group_updates_only_the_named_modules(
     assert "edited group 'release': shared = v2" in result.output
     config_before = (project / "pyproject.toml").read_bytes()
     result = runner.invoke(
-        main, ["modules", "edit", "group", "release", "--module", "nope=v1"]
+        main, ["module", "edit", "group", "release", "--module", "nope=v1"]
     )
     assert result.exit_code == 1
     assert "unknown module 'nope'" in result.stderr
     assert (project / "pyproject.toml").read_bytes() == config_before
     result = runner.invoke(
-        main, ["modules", "edit", "group", "release", "--module", "shared=v9"]
+        main, ["module", "edit", "group", "release", "--module", "shared=v9"]
     )
     assert result.exit_code == 1
     assert "has no ref 'v9'" in result.stderr
     assert (project / "pyproject.toml").read_bytes() == config_before
     result = runner.invoke(
-        main, ["modules", "edit", "group", "nope", "--module", "shared=v1"]
+        main, ["module", "edit", "group", "nope", "--module", "shared=v1"]
     )
     assert result.exit_code == 1
     assert "no group 'nope'" in result.stderr
@@ -1137,32 +1137,32 @@ def test_remove_ref_refusals_force_and_last_ref(
         groups={"release": {"multi": "v1", "single": "only"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     config_before = (project / "pyproject.toml").read_bytes()
     # a ref still named by a group is refused
-    result = runner.invoke(main, ["modules", "remove", "multi", "--name", "v1"])
+    result = runner.invoke(main, ["module", "remove", "multi", "--name", "v1"])
     assert result.exit_code == 1
     assert "still name multi.v1" in result.stderr
     assert "--force" in result.stderr
     assert (project / "pyproject.toml").read_bytes() == config_before
     # --delete-checkout does not apply to a single ref
     result = runner.invoke(
-        main, ["modules", "remove", "multi", "--name", "v1", "--delete-checkout"]
+        main, ["module", "remove", "multi", "--name", "v1", "--delete-checkout"]
     )
     assert result.exit_code == 1
     assert "single ref" in result.stderr
     # an unknown ref is refused, naming the valid ones
-    result = runner.invoke(main, ["modules", "remove", "multi", "--name", "v9"])
+    result = runner.invoke(main, ["module", "remove", "multi", "--name", "v9"])
     assert result.exit_code == 1
     assert "has no ref 'v9'" in result.stderr
     # the last ref is refused with a hint to remove the whole module
-    result = runner.invoke(main, ["modules", "remove", "single", "--name", "only"])
+    result = runner.invoke(main, ["module", "remove", "single", "--name", "only"])
     assert result.exit_code == 1
     assert "last ref" in result.stderr
-    assert "modules remove single" in result.stderr
+    assert "module remove single" in result.stderr
     # --force rewrites the groups naming the ref and drops its lock entry
     result = runner.invoke(
-        main, ["modules", "remove", "multi", "--name", "v1", "--force"]
+        main, ["module", "remove", "multi", "--name", "v1", "--force"]
     )
     assert result.exit_code == 0, result.stderr
     config = read_modules(project)
@@ -1194,8 +1194,8 @@ def test_remove_module_drops_it_from_every_group_and_keeps_the_checkout(
     )
     checkout = project / "vendor" / "shared"
     checkout.mkdir(parents=True)
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "remove", "shared"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "remove", "shared"])
     assert result.exit_code == 0, result.stderr
     config = read_modules(project)
     assert "shared" not in config.modules
@@ -1222,13 +1222,13 @@ def test_remove_module_delete_checkout_and_dirty_refusal(
         str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
     )
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
-    result = runner.invoke(main, ["modules", "remove", "shared", "--delete-checkout"])
+    result = runner.invoke(main, ["module", "remove", "shared", "--delete-checkout"])
     assert result.exit_code == 1
     assert "dirty" in result.stderr
     assert "--force" in result.stderr
     assert checkout.exists()
     result = runner.invoke(
-        main, ["modules", "remove", "shared", "--delete-checkout", "--force"]
+        main, ["module", "remove", "shared", "--delete-checkout", "--force"]
     )
     assert result.exit_code == 0, result.stderr
     assert not checkout.exists()
@@ -1250,13 +1250,13 @@ def test_remove_delete_checkout_deletes_the_worktree_and_the_cache(
         groups={"release": {"shared": "v1", "other": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
     cache = cache_path(project, "shared")
     assert checkout.is_dir()
     assert cache.is_dir()
-    result = runner.invoke(main, ["modules", "remove", "shared", "--delete-checkout"])
+    result = runner.invoke(main, ["module", "remove", "shared", "--delete-checkout"])
     assert result.exit_code == 0, result.stderr
     # both the worktree and the bare cache are gone
     assert not checkout.exists()
@@ -1268,7 +1268,7 @@ def test_remove_delete_checkout_deletes_the_worktree_and_the_cache(
     assert "vendor/shared/" not in gitignore
     assert "vendor/other/" in gitignore
     # the module no longer shows in list, and the lock lost its entries
-    result = runner.invoke(main, ["modules", "list"])
+    result = runner.invoke(main, ["module", "list"])
     assert result.exit_code == 0, result.stderr
     assert "shared" not in result.output
     assert "other" in result.output
@@ -1286,11 +1286,11 @@ def test_remove_plain_keeps_the_checkout_and_the_cache(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
     cache = cache_path(project, "shared")
-    result = runner.invoke(main, ["modules", "remove", "shared"])
+    result = runner.invoke(main, ["module", "remove", "shared"])
     assert result.exit_code == 0, result.stderr
     # both the worktree and the cache stay on disk
     assert checkout.is_dir()
@@ -1309,11 +1309,11 @@ def test_readd_after_delete_checkout_syncs_with_a_fresh_cache_clone(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     assert (
         runner.invoke(
-            main, ["modules", "remove", "shared", "--delete-checkout"]
+            main, ["module", "remove", "shared", "--delete-checkout"]
         ).exit_code
         == 0
     )
@@ -1325,7 +1325,7 @@ def test_readd_after_delete_checkout_syncs_with_a_fresh_cache_clone(
     result = runner.invoke(
         main,
         [
-            "modules",
+            "module",
             "add",
             "shared",
             "--name",
@@ -1339,8 +1339,8 @@ def test_readd_after_delete_checkout_syncs_with_a_fresh_cache_clone(
         ],
     )
     assert result.exit_code == 0, result.stderr
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "sync"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     assert _git(["rev-parse", "--is-bare-repository"], cache) == "true"
     assert head_sha(checkout) == remote["first"]
@@ -1359,20 +1359,20 @@ def test_remove_group_transfers_or_clears_the_default_group(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "v1"}},
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "remove", "group", "release"])
+    result = runner.invoke(main, ["module", "remove", "group", "release"])
     assert result.exit_code == 0, result.stderr
     config = read_modules(project)
     assert config.groups == {"dev": {"shared": "v1"}}
     assert config.default_group == "dev"
     assert "default-group transferred to 'dev'" in result.output
     # removing the last group clears default-group
-    result = runner.invoke(main, ["modules", "remove", "group", "dev"])
+    result = runner.invoke(main, ["module", "remove", "group", "dev"])
     assert result.exit_code == 0, result.stderr
     config = read_modules(project)
     assert config.groups == {}
     assert config.default_group is None
     assert "cleared default-group" in result.output
-    result = runner.invoke(main, ["modules", "remove", "group", "nope"])
+    result = runner.invoke(main, ["module", "remove", "group", "nope"])
     assert result.exit_code == 1
     assert "no group 'nope'" in result.stderr
 
@@ -1394,16 +1394,16 @@ def test_sync_bare_uses_state_then_default_group(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     checkout = project / "vendor" / "shared"
     # bare sync uses default-group and records no state
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["first"]
     assert not (project / ".git" / "foxy-project" / "state.toml").exists()
     assert "vendor/shared/" in (project / ".gitignore").read_text(encoding="utf-8")
     # sync GROUP records the group and moves the checkout in place
-    result = runner.invoke(main, ["modules", "sync", "dev"])
+    result = runner.invoke(main, ["module", "sync", "dev"])
     assert result.exit_code == 0, result.stderr
     state_file = project / ".git" / "foxy-project" / "state.toml"
     assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
@@ -1412,12 +1412,12 @@ def test_sync_bare_uses_state_then_default_group(
     materialize_checkout(
         str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
     )
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["second"]
     # stale state names valid groups
     state_file.write_text('[modules]\ngroup = "gone"\n', encoding="utf-8")
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
     assert "no longer exists" in result.stderr
     assert "valid groups: dev, release" in result.stderr
@@ -1428,7 +1428,7 @@ def test_sync_bare_uses_state_then_default_group(
         {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
         groups={"release": {"shared": "v1"}},
     )
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
     assert "default-group" in result.stderr
 
@@ -1450,11 +1450,11 @@ def test_sync_dirty_checkout_refuses_after_recording_the_group(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     checkout = project / "vendor" / "shared"
-    assert runner.invoke(main, ["modules", "sync", "release"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync", "release"]).exit_code == 0
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
-    result = runner.invoke(main, ["modules", "sync", "dev"])
+    result = runner.invoke(main, ["module", "sync", "dev"])
     assert result.exit_code == 1
     assert "dirty" in result.stderr
     # the group is recorded first, the checkout is untouched
@@ -1475,8 +1475,8 @@ def test_sync_creates_the_cache_and_a_worktree_not_a_clone(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "sync"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     checkout = project / "vendor" / "shared"
     cache = cache_path(project, "shared")
@@ -1497,8 +1497,8 @@ def test_sync_resync_is_a_noop_with_an_unreachable_remote(
     spec = {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})}
     groups = {"release": {"shared": "v1"}}
     _write_modules_config(project, spec, groups=groups, default_group="release")
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
     # the remote becomes unreachable: the sha is cached, so the aligned
     # resync must succeed without a fetch — a silent fetch would fail
@@ -1509,7 +1509,7 @@ def test_sync_resync_is_a_noop_with_an_unreachable_remote(
         groups=groups,
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["first"]
 
@@ -1527,10 +1527,10 @@ def test_sync_switches_group_offline_to_an_older_locked_sha(
         groups=groups,
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
-    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync", "dev"]).exit_code == 0
     assert head_sha(checkout) == remote["second"]
     # the remote becomes unreachable: both shas are cached, so switching
     # back to the older sha detaches offline — a fetch would fail
@@ -1541,7 +1541,7 @@ def test_sync_switches_group_offline_to_an_older_locked_sha(
         groups=groups,
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "sync", "release"])
+    result = runner.invoke(main, ["module", "sync", "release"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["first"]
 
@@ -1557,11 +1557,11 @@ def test_sync_prunes_and_readds_a_deleted_worktree_directory(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
     shutil.rmtree(checkout)
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     # the stale registration is pruned and the worktree re-added at the sha
     assert head_sha(checkout) == remote["first"]
@@ -1579,14 +1579,14 @@ def test_sync_refuses_a_legacy_clone_at_the_module_path(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     checkout = project / "vendor" / "shared"
     _git(["clone", "--quiet", str(bare), str(checkout)], project)
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
     assert "delete" in result.stderr
     assert str(checkout) in result.stderr
-    assert "modules sync" in result.stderr
+    assert "module sync" in result.stderr
     # the legacy clone is left untouched: no auto-deletion
     assert (checkout / ".git").is_dir()
 
@@ -1602,18 +1602,18 @@ def test_sync_refuses_to_overwrite_a_broken_worktree(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
     # the gitdir inside the cache is gone: the .git file dangles, the
     # worktree is broken, but its contents must not be overwritten
     line = (checkout / ".git").read_text(encoding="utf-8")
     shutil.rmtree(Path(line.removeprefix("gitdir:").strip()))
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
     assert "delete" in result.stderr
     assert str(checkout) in result.stderr
-    assert "modules sync" in result.stderr
+    assert "module sync" in result.stderr
     # git refuses to re-add over the directory: it is left untouched
     assert (checkout / "file.txt").exists()
 
@@ -1632,10 +1632,10 @@ def test_sync_without_a_lock_entry_fails_before_materializing(
     (project / LOCK_FILE).write_text(
         f'[modules.other.keep]\nsha = "{remote["first"]}"\n', encoding="utf-8"
     )
-    result = runner.invoke(main, ["modules", "sync"])
+    result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
     assert "has no entry for ref 'v1'" in result.stderr
-    assert "modules lock" in result.stderr
+    assert "module lock" in result.stderr
     assert not (project / "vendor" / "shared").exists()
 
 
@@ -1656,8 +1656,8 @@ def test_sync_without_a_git_dir_errors_with_a_fix_hint(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "sync", "release"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync", "release"])
     assert result.exit_code == 1
     assert "not a git repository" in result.stderr
     assert "git init" in result.stderr
@@ -1680,11 +1680,11 @@ def test_check_verifies_the_active_selection_only(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
         default_group="release",
     )
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     checkout = project / "vendor" / "shared"
     # bare sync uses default-group; the aligned selection then passes check
-    assert runner.invoke(main, ["modules", "sync"]).exit_code == 0, "stderr missing"
-    result = runner.invoke(main, ["modules", "check"])
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
+    result = runner.invoke(main, ["module", "check"])
     assert result.exit_code == 0, result.stderr
     assert "group 'release'" in result.output
     assert "aligned" in result.output
@@ -1693,18 +1693,18 @@ def test_check_verifies_the_active_selection_only(
     (project / LOCK_FILE).write_text(
         lock_text.split("[modules.shared.v2]")[0], encoding="utf-8"
     )
-    assert runner.invoke(main, ["modules", "check"]).exit_code == 0
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
     # a drifted checkout of the selected ref fails
     materialize_checkout(
         str(bare), str(remote["second"]), checkout, cache_path(project, "shared")
     )
-    result = runner.invoke(main, ["modules", "check"])
+    result = runner.invoke(main, ["module", "check"])
     assert result.exit_code == 1
     assert "the selection expects" in result.stderr
-    assert "modules sync" in result.stderr
+    assert "module sync" in result.stderr
     # --sync repairs the selected ref without touching the lock
     lock_before = (project / LOCK_FILE).read_bytes()
-    result = runner.invoke(main, ["modules", "check", "--sync"])
+    result = runner.invoke(main, ["module", "check", "--sync"])
     assert result.exit_code == 0, result.stderr
     assert head_sha(checkout) == remote["first"]
     assert (project / LOCK_FILE).read_bytes() == lock_before
@@ -1721,10 +1721,10 @@ def test_check_fails_when_the_selection_has_no_lock_entry(
         groups={"release": {"shared": "v1"}},
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "check"])
+    result = runner.invoke(main, ["module", "check"])
     assert result.exit_code == 1
     assert "has no entry for ref 'v1'" in result.stderr
-    assert "modules lock" in result.stderr
+    assert "module lock" in result.stderr
 
 
 def test_list_marks_the_selected_ref_and_names_the_group(
@@ -1744,7 +1744,7 @@ def test_list_marks_the_selected_ref_and_names_the_group(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "pinned"}},
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "list"])
+    result = runner.invoke(main, ["module", "list"])
     assert result.exit_code == 0, result.stderr
     # one row per ref: the selected ref carries the '*', the pin and status show
     assert "*v1" in result.output
@@ -1754,11 +1754,11 @@ def test_list_marks_the_selected_ref_and_names_the_group(
     assert "unlocked" in result.output
     assert "selected group: release" in result.output
     # with the lock in place both refs read as locked; the recorded state wins
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "list"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "list"])
     assert "locked" in result.output
-    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "list"])
+    assert runner.invoke(main, ["module", "sync", "dev"]).exit_code == 0
+    result = runner.invoke(main, ["module", "list"])
     assert "*pinned" in result.output
     assert "*v1" not in result.output
     assert "selected group: dev" in result.output
@@ -1773,7 +1773,7 @@ def test_list_without_a_selection_still_lists(
         project,
         {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
     )
-    result = runner.invoke(main, ["modules", "list"])
+    result = runner.invoke(main, ["module", "list"])
     assert result.exit_code == 0, result.stderr
     assert "*v1" not in result.output
     assert "no group selected" in result.output
@@ -1796,29 +1796,29 @@ def test_list_groups_prints_mappings_and_marks_the_selected_group(
         groups={"release": {"shared": "v1"}, "dev": {"shared": "pinned"}},
         default_group="release",
     )
-    result = runner.invoke(main, ["modules", "list", "--groups"])
+    result = runner.invoke(main, ["module", "list", "--groups"])
     assert result.exit_code == 0, result.stderr
     assert "group 'release' (selected): shared = v1" in result.output
     assert "group 'dev': shared = pinned" in result.output
     # the recorded state moves the marker
-    assert runner.invoke(main, ["modules", "lock"]).exit_code == 0
-    assert runner.invoke(main, ["modules", "sync", "dev"]).exit_code == 0
-    result = runner.invoke(main, ["modules", "list", "--groups"])
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync", "dev"]).exit_code == 0
+    result = runner.invoke(main, ["module", "list", "--groups"])
     assert "group 'dev' (selected): shared = pinned" in result.output
     assert "group 'release': shared = v1" in result.output
 
 
 def test_group_help_exists(runner: CliRunner, project: Path) -> None:
-    result = runner.invoke(main, ["modules", "add", "group", "--help"])
+    result = runner.invoke(main, ["module", "add", "group", "--help"])
     assert result.exit_code == 0, result.stderr
     assert "--module" in result.output
-    result = runner.invoke(main, ["modules", "edit", "group", "--help"])
+    result = runner.invoke(main, ["module", "edit", "group", "--help"])
     assert result.exit_code == 0, result.stderr
     assert "--module" in result.output
 
 
 def test_modules_help_still_loads(runner: CliRunner, project: Path) -> None:
-    result = runner.invoke(main, ["modules", "--help"])
+    result = runner.invoke(main, ["module", "--help"])
     assert result.exit_code == 0, result.stderr
     for command in ("add", "remove", "lock", "sync", "check", "list", "edit"):
         assert command in result.output
