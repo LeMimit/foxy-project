@@ -21,7 +21,10 @@ from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.workspace import WorkspaceError
+from foxy_project.modules.workspace import cache_path
+from foxy_project.modules.workspace import ensure_cache
 from foxy_project.modules.workspace import ensure_ignored
+from foxy_project.modules.workspace import ensure_sha
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
 from foxy_project.modules.workspace import is_tracked
@@ -35,6 +38,18 @@ def _git(args: list[str], cwd: Path) -> str:
     )
     assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
     return result.stdout.strip()
+
+
+def _git_config(repo: Path, key: str) -> str | None:
+    """The value of a git config key in ``repo``, None when the key is unset."""
+    result = subprocess.run(
+        ["git", "config", "--get", key],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 @pytest.fixture
@@ -76,6 +91,157 @@ def test_resolve_ref_lightweight_tag_and_local_path(remote: dict[str, object]) -
     assert resolve_ref(str(bare), "v0.2.0") == remote["second"]
     with pytest.raises(WorkspaceError, match="not found"):
         resolve_ref(str(bare), "v9.9.9")
+
+
+# The url classification from the settled decisions: remote urls are
+# ``scheme://`` urls with a two-character minimum scheme or the scp syntax;
+# Windows drive paths, UNC paths, relative paths, absolute POSIX paths, and
+# Windows paths containing ``@`` are all local.
+URL_CLASSIFICATION: list[tuple[str, bool]] = [
+    ("https://github.com/org/repo.git", True),
+    ("file:///srv/git/repo.git", True),
+    ("ssh://git@github.com/org/repo.git", True),
+    ("git://github.com/org/repo.git", True),
+    ("git@github.com:org/repo.git", True),
+    ("deploy@example.com:/srv/git/repo.git", True),
+    ("C://Users/x/repo.git", False),
+    ("C:/Users/x/repo.git", False),
+    ("C:\\Users\\x\\repo.git", False),
+    ("c://Users/x/repo.git", False),
+    ("\\\\server\\share\\repo.git", False),
+    ("./repo.git", False),
+    ("/srv/git/repo.git", False),
+    ("C:/Users/bilou@work/repo.git", False),
+]
+
+
+@pytest.mark.parametrize("url,expected", URL_CLASSIFICATION)
+def test_is_remote_url(url: str, expected: bool) -> None:
+    assert workspace._is_remote_url(url) is expected
+
+
+def test_cache_path_lives_inside_the_parent_git_dir(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    assert (
+        cache_path(root, "mod") == root / ".git" / "foxy-project" / "cache" / "mod.git"
+    )
+
+
+def test_ensure_cache_local_clone_has_no_partial_clone_filter(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    assert cache.is_dir()
+    assert _git_config(cache, "remote.origin.partialclonefilter") is None
+    assert _git_config(cache, "remote.origin.promisor") is None
+
+
+def test_ensure_cache_file_url_clone_sets_the_blobless_filter(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(bare.as_uri(), cache)
+    assert _git_config(cache, "remote.origin.partialclonefilter") == "blob:none"
+    assert _git_config(cache, "remote.origin.promisor") == "true"
+
+
+def test_ensure_sha_accepts_every_commit_of_the_clone(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    ensure_sha(cache, str(bare), str(remote["first"]))
+    ensure_sha(cache, str(bare), str(remote["second"]))
+
+
+def test_ensure_sha_does_not_fetch_when_the_sha_is_cached(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    ensure_sha(cache, str(bare), str(remote["second"]))
+    # point origin at a dead path: a silent fetch would fail the test
+    dead = tmp_path / "dead.git"
+    _git(["remote", "set-url", "origin", str(dead)], cache)
+    ensure_sha(cache, str(dead), str(remote["second"]))
+
+
+def test_ensure_sha_fetches_a_sha_pushed_after_the_clone(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    # a divergent branch and a tag on it, pushed after the cache was cloned:
+    # the tip is unreachable from the default branch, so only a branch-and-tag
+    # fetch brings it in
+    work = tmp_path / "work"
+    _git(["checkout", "-qb", "feature", str(remote["first"])], work)
+    (work / "extra.txt").write_text("feature", encoding="utf-8")
+    _git(["add", "extra.txt"], work)
+    _git(["commit", "-qm", "feat: side branch"], work)
+    feature_sha = _git(["rev-parse", "HEAD"], work)
+    _git(["tag", "feature-tag", feature_sha], work)
+    _git(["push", str(bare), "feature", "refs/tags/feature-tag"], work)
+    ensure_sha(cache, str(bare), feature_sha)
+
+
+def test_ensure_sha_errors_on_unreachable_sha_naming_the_url(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    bogus = "0" * 40
+    with pytest.raises(WorkspaceError, match=re.escape(str(bare))) as exc_info:
+        ensure_sha(cache, str(bare), bogus)
+    assert bogus in str(exc_info.value)
+    assert "unreachable" in str(exc_info.value)
+
+
+def test_ensure_cache_rejects_a_corrupt_cache_directory(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    project = tmp_path / "project"
+    project.mkdir()
+    _git(["init", "-q"], project)
+    cache = project / ".git" / "foxy-project" / "cache" / "mod.git"
+    cache.mkdir(parents=True)
+    (cache / "notes.txt").write_text("not a repository", encoding="utf-8")
+    with pytest.raises(WorkspaceError, match=re.escape(str(cache))) as exc_info:
+        ensure_cache(str(bare), cache)
+    assert "delete" in str(exc_info.value)
+    # the corrupt directory is left untouched for the user to inspect
+    assert (cache / "notes.txt").exists()
+
+
+def test_ensure_cache_repoints_origin_when_the_url_changed(
+    remote: dict[str, object], tmp_path: Path
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    cache = tmp_path / "cache" / "mod.git"
+    ensure_cache(str(bare), cache)
+    other = tmp_path / "other.git"
+    _git(["clone", "--bare", "--quiet", str(bare), str(other)], tmp_path)
+    ensure_cache(str(other), cache)
+    assert _git_config(cache, "remote.origin.url") == str(other)
+    # the same url again is a no-op: origin stays put
+    ensure_cache(str(other), cache)
+    assert _git_config(cache, "remote.origin.url") == str(other)
 
 
 def test_materialize_first_checkout_detaches_at_sha(

@@ -2,11 +2,19 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Git workspace operations for vendored module checkouts."""
+"""Git workspace operations for vendored module checkouts.
+
+Each module materializes from a per-module bare cache under
+``.git/foxy-project/cache/``: ``ensure_cache`` creates and repairs the
+cache, ``ensure_sha`` guarantees a locked commit is present, fetching
+only on a miss, and ``materialize_checkout`` drives the checkout at the
+configured path.
+"""
 
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 
 
@@ -18,6 +26,15 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+
+_REMOTE_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
+_SCP_SYNTAX_RE = re.compile(r"^[^/@:]+@[^/]+:")
+
+# A bare clone configures no fetch refspec, so a plain ``git fetch origin``
+# would retrieve only the remote HEAD. The branch and tag refspecs retrieve
+# every sha reachable from a branch or tag, and leave PR-only refs out.
+_FETCH_REFSPECS = ("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 
 
 class WorkspaceError(RuntimeError):
@@ -49,6 +66,98 @@ def _relative(project_root: Path, path: Path) -> str:
     if relative == Path("."):
         raise WorkspaceError(f"{path} is the project root itself")
     return relative.as_posix()
+
+
+def cache_path(project_root: Path, name: str) -> Path:
+    """
+    The bare cache directory of module ``name``, inside the parent ``.git``.
+
+    The cache is keyed by module name: ``.git/foxy-project/cache/<name>.git``,
+    created on first sync, never committed, and untouched by the parent
+    repository's ``git gc`` and ``git clean``.
+    """
+    return project_root / ".git" / "foxy-project" / "cache" / f"{name}.git"
+
+
+def _is_remote_url(url: str) -> bool:
+    """
+    True when ``url`` is a remote git url: a ``scheme://`` url whose scheme
+    is at least two characters, or the scp syntax ``user@host:path``.
+
+    The two-character minimum keeps Windows drive paths local:
+    ``C://Users/x`` and ``c://Users/x`` are local. UNC paths, relative
+    paths, and absolute POSIX paths are local. A Windows path containing
+    ``@`` such as ``C:/Users/bilou@work/repo.git`` stays local, because the
+    scp pattern forbids ``/`` before the ``@``.
+    """
+    return bool(_REMOTE_SCHEME_RE.match(url) or _SCP_SYNTAX_RE.match(url))
+
+
+def ensure_cache(url: str, cache_dir: Path) -> None:
+    """
+    Create or repair the bare cache of ``url`` at ``cache_dir``.
+
+    An absent path is cloned with ``git clone --bare --no-checkout``, adding
+    ``--filter=blob:none`` for remote urls only; plain local paths get no
+    filter. An existing path that is not a bare git repository is refused
+    with an error naming the path and the delete fix. A cache whose
+    ``origin`` url differs from ``url`` is re-pointed with
+    ``git remote set-url origin``.
+    """
+    cache_dir = Path(cache_dir)
+    if not cache_dir.exists():
+        cache_dir.parent.mkdir(parents=True, exist_ok=True)
+        args = ["clone", "--bare", "--no-checkout"]
+        if _is_remote_url(url):
+            args.append("--filter=blob:none")
+        args += [url, str(cache_dir)]
+        result = _run(args, cwd=cache_dir.parent)
+        _check(result, f"could not clone {url} into {cache_dir}")
+        return
+    valid = _run(["rev-parse", "--is-bare-repository"], cwd=cache_dir)
+    if valid.returncode != 0 or valid.stdout.strip() != "true":
+        raise WorkspaceError(
+            f"{cache_dir} is not a valid bare git repository;"
+            " delete it and re-run foxy-project modules sync"
+        )
+    remote = _run(["remote", "get-url", "origin"], cwd=cache_dir)
+    if remote.returncode != 0:
+        raise WorkspaceError(
+            f"{cache_dir} has no origin remote;"
+            " delete it and re-run foxy-project modules sync"
+        )
+    if remote.stdout.strip() != url:
+        result = _run(["remote", "set-url", "origin", url], cwd=cache_dir)
+        _check(
+            result,
+            f"could not re-point the origin of {cache_dir} to {url}",
+        )
+
+
+def _sha_present(cache_dir: Path, sha: str) -> bool:
+    """True when the cache holds the commit ``sha``; ``cat-file -e`` answers."""
+    result = _run(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=cache_dir)
+    return result.returncode == 0
+
+
+def ensure_sha(cache_dir: Path, url: str, sha: str) -> None:
+    """
+    Ensure the cache at ``cache_dir`` holds the commit ``sha``, fetching only
+    on a miss.
+
+    ``git cat-file -e <sha>^{commit}`` runs first: a sha already present
+    needs no fetch, which is what makes group switching offline. On a miss,
+    ``git fetch --prune origin`` with the branch and tag refspecs retrieves
+    every sha reachable from a branch or tag, then the sha is re-verified.
+    A sha still absent is refused with "commit <sha> is unreachable from
+    <url>".
+    """
+    if _sha_present(cache_dir, sha):
+        return
+    result = _run(["fetch", "--prune", "origin", *_FETCH_REFSPECS], cwd=cache_dir)
+    _check(result, f"could not fetch from {url}")
+    if not _sha_present(cache_dir, sha):
+        raise WorkspaceError(f"commit {sha} is unreachable from {url}")
 
 
 def resolve_ref(url: str, ref: str) -> str:
