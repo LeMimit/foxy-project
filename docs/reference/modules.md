@@ -75,10 +75,12 @@ The group form creates or replaces a group mapping. The mapping must name every 
 ### edit
 
 ```console
-foxy-project module edit group GROUP --module NAME=REF [--module NAME=REF ...]
+foxy-project module edit group GROUP [--module NAME=REF ...] [--default]
 ```
 
-Updates only the named modules and keeps the rest. The result must still cover every module, or the command fails and writes nothing.
+Updates only the named modules and keeps the rest. The result must still cover every module, or the command fails and writes nothing. At least one of `--module` or `--default` is required.
+
+`--default` sets `default-group` to GROUP. On its own, it switches the default group without editing the mapping; combined with `--module`, it edits the mapping and sets the default in one run.
 
 ### remove
 
