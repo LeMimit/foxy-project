@@ -781,7 +781,7 @@ def test_single_line_body_double_footer(runner, open_changelog):
 )
 def test_custom_template(path_project, runner, open_changelog):
     custom_template_path = os.path.join(
-        path_project, "tests/custom_template/custom_template.jinja2"
+        path_project, "tests/fixtures/custom_template/custom_template.jinja2"
     )
     result = runner.invoke(
         main, ["changelog", "--unreleased", "--template", custom_template_path]

@@ -6,12 +6,14 @@ install:
 	uv sync --all-extras
 	pre-commit install
 
-test:
-	uv run pytest tests/
-
-test-cov:
-	uv run coverage run -m pytest tests/
-	uv run coverage report
+# Run all tests, or only the named paths. Extra arguments pass through to pytest.
+[script('bash')]
+test *TARGETS:
+	set -euo pipefail
+	if [ "$#" -eq 0 ]; then
+		exec uv run pytest tests/
+	fi
+	exec uv run pytest "$@"
 
 # Lint every file, or only the named files, with pre-commit.
 [script('bash')]
