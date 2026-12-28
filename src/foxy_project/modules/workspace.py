@@ -4,17 +4,25 @@
 
 """Git workspace operations for vendored module checkouts.
 
-Each module materializes from a per-module bare cache under
-``.git/foxy-project/cache/``: ``ensure_cache`` creates and repairs the
+Each module materializes from a bare cache under ``.git/foxy-project/``
+keyed by the checkout path: ``ensure_cache`` creates and repairs the
 cache, ``ensure_sha`` guarantees a locked commit is present, fetching
 only on a miss, and ``materialize_checkout`` drives the checkout at the
-configured path.
+configured path. ``migrate_cache`` moves a cache stored under the old
+name-keyed layout to the path key, ``sync_submodules`` initializes and
+updates the git submodules a checkout carries, and ``sync_nested``
+materializes the Foxy project a checkout declares inside itself.
+``verify_submodules`` and ``verify_nested`` check that nested state
+against the nested lock and the gitlinks recorded in the commit.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shutil
+import stat
 import subprocess
 
 
@@ -23,8 +31,17 @@ logger = logging.getLogger(__name__)
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from foxy_project.modules.config import ModuleConfigError
+from foxy_project.modules.config import ModulesConfig
+from foxy_project.modules.config import read_modules
+from foxy_project.modules.lock import LOCK_FILE
+from foxy_project.modules.lock import Lock
+from foxy_project.modules.lock import read_lock
+
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from collections.abc import Iterator
     from collections.abc import Sequence
 
 
@@ -68,15 +85,82 @@ def _relative(project_root: Path, path: Path) -> str:
     return relative.as_posix()
 
 
-def cache_path(project_root: Path, name: str) -> Path:
-    """
-    The bare cache directory of module ``name``, inside the parent ``.git``.
+def _flatten_key(full_posix: str) -> str:
+    """A single-segment cache key from an absolute posix path: the drive
+    colon and the separators become dashes."""
+    return full_posix.lstrip("/").replace(":", "-").replace("/", "-")
 
-    The cache is keyed by module name: ``.git/foxy-project/cache/<name>.git``,
+
+def cache_path(project_root: Path, path: Path) -> Path:
+    """
+    The bare cache directory of the checkout at ``path``, inside the parent ``.git``.
+
+    The cache is keyed by the checkout path relative to the project root,
+    posix style: ``cache/vendor/shared.git``. A module path that does not
+    sit under the project root keys on a flattened full path. The cache is
     created on first sync, never committed, and untouched by the parent
     repository's ``git gc`` and ``git clean``.
     """
-    return project_root / ".git" / "foxy-project" / "cache" / f"{name}.git"
+    resolved = path.resolve()
+    try:
+        relative = resolved.relative_to(project_root.resolve())
+    except ValueError:
+        key = _flatten_key(resolved.as_posix())
+    else:
+        if relative == Path("."):
+            raise WorkspaceError(f"{path} is the project root itself")
+        key = relative.as_posix()
+    return project_root / ".git" / "foxy-project" / "cache" / f"{key}.git"
+
+
+def _clear_readonly(
+    func: Callable[[str], object], path: str, err: BaseException
+) -> None:
+    """shutil.rmtree onexc handler: clear the read-only bit and retry.
+
+    Git marks loose objects read-only on Windows, which makes plain removal
+    fail with an access error.
+    """
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def remove_tree(path: Path) -> None:
+    """Delete the directory tree at ``path``, clearing Windows read-only bits."""
+    try:
+        shutil.rmtree(path, onexc=_clear_readonly)
+    except OSError as error:
+        raise WorkspaceError(f"could not delete {path}: {error}") from error
+
+
+def migrate_cache(
+    project_root: Path, name: str, cache_dir: Path, checkout: Path
+) -> None:
+    """
+    Move a legacy name-keyed cache to the path-keyed ``cache_dir``.
+
+    The old layout stored the cache at ``cache/<name>.git``. When the new
+    path key is absent, the legacy directory moves to it and the worktree
+    links are repaired with ``git worktree repair``. When the new key
+    already exists, the legacy directory is deleted: caches are disposable.
+    A legacy key identical to the path key is left alone.
+    """
+    legacy = project_root / ".git" / "foxy-project" / "cache" / f"{name}.git"
+    if not legacy.exists() or legacy == cache_dir:
+        return
+    if cache_dir.exists():
+        remove_tree(legacy)
+        return
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        legacy.rename(cache_dir)
+    except OSError as error:
+        raise WorkspaceError(
+            f"could not move {legacy} to {cache_dir}: {error}"
+        ) from error
+    if checkout.exists() and (checkout / ".git").is_file():
+        result = _run(["worktree", "repair", str(checkout)], cwd=cache_dir)
+        _check(result, f"could not repair the worktree of {checkout}")
 
 
 def _is_remote_url(url: str) -> bool:
@@ -200,6 +284,301 @@ def is_dirty(path: Path) -> bool:
     return bool(result.stdout.strip())
 
 
+def has_tracked_changes(path: Path) -> bool:
+    """
+    True when the checkout at ``path`` has uncommitted changes in its tracked
+    files.
+
+    Submodule state and untracked content are ignored. A submodule off its
+    recorded gitlink is a specific failure the submodule checks report, and
+    untracked directories hold nested content such as the module checkouts
+    ``sync_nested`` materializes inside the tree. ``remove --delete-checkout``
+    keeps using ``is_dirty``, which protects uncommitted work, submodule work
+    included.
+    """
+    result = _run(
+        ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"],
+        cwd=path,
+    )
+    _check(result, f"{path} is not a readable git checkout")
+    return bool(result.stdout.strip())
+
+
+def _gitmodules_paths(checkout: Path) -> list[str]:
+    """The submodule paths declared in the checkout's ``.gitmodules``,
+    empty when the file is absent or declares none."""
+    result = _run(
+        ["config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path"],
+        cwd=checkout,
+    )
+    if result.returncode != 0:
+        return []
+    paths = []
+    for line in result.stdout.splitlines():
+        _, _, value = line.partition(" ")
+        value = value.strip()
+        if value:
+            paths.append(value)
+    return paths
+
+
+def _submodule_dirs(checkout: Path, seen: set[Path] | None = None) -> Iterator[Path]:
+    """Every initialized submodule directory inside ``checkout``, recursively.
+
+    ``seen`` guards against a pathological cycle in the ``.gitmodules``
+    chain: git reports submodule cycles itself.
+    """
+    seen = seen if seen is not None else set()
+    for path in _gitmodules_paths(checkout):
+        sub = checkout / path
+        resolved = sub.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if (sub / ".git").exists():
+            yield sub
+            yield from _submodule_dirs(sub, seen)
+
+
+def _submodule_dirty(sub: Path) -> bool:
+    """True when the submodule at ``sub`` has uncommitted changes.
+
+    Nested pointer divergence is not a dirty change: a submodule whose HEAD
+    differs from the recorded pointer is committed-only divergence, which
+    git's update resolves. ``--ignore-submodules=all`` skips the gitlink
+    state and reports the submodule's own files only.
+    """
+    result = _run(["status", "--porcelain", "--ignore-submodules=all"], cwd=sub)
+    _check(result, f"{sub} is not a readable git checkout")
+    return bool(result.stdout.strip())
+
+
+def sync_submodules(checkout: Path) -> None:
+    """
+    Initialize and update the git submodules of a module checkout.
+
+    A checkout without a ``.gitmodules`` file is a no-op. When any submodule
+    has uncommitted changes, sync refuses, mirroring the module dirty rule,
+    and the error names the path; committed-only divergence inside a
+    submodule is left to git, which detaches it onto the recorded pointer.
+    Otherwise it runs ``git submodule update --init --recursive``.
+    """
+    checkout = Path(checkout)
+    if not (checkout / ".gitmodules").is_file():
+        return
+    for sub in _submodule_dirs(checkout):
+        if _submodule_dirty(sub):
+            raise WorkspaceError(
+                f"refusing to update the submodules of {checkout}: the"
+                f" submodule {sub} has uncommitted changes; commit or stash"
+                " the changes first"
+            )
+    result = _run(["submodule", "update", "--init", "--recursive"], cwd=checkout)
+    _check(result, f"could not update the submodules of {checkout}")
+
+
+def _nested_selection(checkout: Path) -> tuple[ModulesConfig, str, Lock] | None:
+    """
+    The nested Foxy project at ``checkout``: its configuration, the selected
+    group name, and its lock. None when the checkout declares no modules
+    section.
+
+    The nested configuration must commit ``foxy-project.lock`` and set a
+    ``default-group``: the parent never resolves refs on the fly. Raises
+    WorkspaceError when a precondition fails, naming the checkout root and
+    the fix, and ModuleConfigError when the nested configuration is invalid.
+    """
+    config = read_modules(checkout)
+    if not config.modules:
+        return None
+    lock_path = checkout / LOCK_FILE
+    if not lock_path.is_file():
+        raise WorkspaceError(
+            f"the nested Foxy project {checkout} declares modules but"
+            f" {lock_path} is missing; run foxy-project module lock inside the"
+            f" checkout and commit {LOCK_FILE}"
+        )
+    committed = _run(["cat-file", "-e", f"HEAD:{LOCK_FILE}"], cwd=checkout)
+    if committed.returncode != 0:
+        raise WorkspaceError(
+            f"the nested Foxy project {checkout} declares modules but"
+            f" {LOCK_FILE} is not committed; run foxy-project module lock"
+            f" inside the checkout and commit {LOCK_FILE}"
+        )
+    if config.default_group is None:
+        raise WorkspaceError(
+            f"the nested Foxy project {checkout} declares modules but sets no"
+            " 'default-group'; set one inside the checkout, for example with"
+            " foxy-project module edit group GROUP --default"
+        )
+    return config, config.default_group, read_lock(checkout)
+
+
+def _reject_escaping_paths(checkout: Path, config: ModulesConfig) -> None:
+    """
+    Refuse a nested module whose checkout path leaves the nested root.
+
+    Module paths resolve against the nested project root; an absolute path
+    or a ``..`` segment that climbs out escapes it. Raises ModuleConfigError
+    naming the module and the path.
+    """
+    root = checkout.resolve()
+    for module in config.modules.values():
+        if not module.path.resolve().is_relative_to(root):
+            raise ModuleConfigError(
+                f"{checkout}: module {module.name!r} path {module.path}"
+                " escapes the nested checkout root"
+            )
+
+
+def sync_nested(
+    project_root: Path, checkout: Path, chain: tuple[Path, ...] = ()
+) -> None:
+    """
+    Materialize the Foxy project declared inside the checkout at ``checkout``.
+
+    The nested configuration selects one ref per module through its
+    ``default-group``, and the checkout's committed lock supplies the locked
+    shas; refs are never re-resolved. Each nested module materializes through
+    the same cache-first worktree mechanism, keyed under ``project_root``, and
+    a nested module whose ref carries nested syncs its own submodules and
+    nested Foxy project in turn. ``chain`` tracks the resolved nested checkout
+    roots entered so far; a repeated root raises a cycle error naming the
+    cycle. A checkout without a modules section is a no-op.
+
+    Raises WorkspaceError on a git or precondition failure and
+    ModuleConfigError on an invalid nested configuration.
+    """
+    resolved = checkout.resolve()
+    if resolved in chain:
+        cycle = " -> ".join(str(path) for path in (*chain, resolved))
+        raise WorkspaceError(f"the nested Foxy projects form a cycle: {cycle}")
+    selection = _nested_selection(checkout)
+    if selection is None:
+        return
+    config, group, lock = selection
+    _reject_escaping_paths(checkout, config)
+    for module in config.modules.values():
+        ref_name = config.groups[group][module.name]
+        sha = lock.shas.get((module.name, ref_name))
+        if sha is None:
+            raise WorkspaceError(
+                f"{checkout}: the nested {LOCK_FILE} has no entry for ref"
+                f" {ref_name!r} of module {module.name!r}; run foxy-project"
+                " module lock inside the checkout"
+            )
+        materialize_checkout(
+            module.url, sha, module.path, cache_path(project_root, module.path)
+        )
+        if module.refs[ref_name].nested:
+            sync_submodules(module.path)
+            sync_nested(project_root, module.path, (*chain, resolved))
+
+
+def verify_submodules(checkout: Path) -> list[str]:
+    """
+    The problems of the git submodules of a checkout against its commit.
+
+    Every submodule path declared in the checkout's ``.gitmodules`` must be
+    initialized: its directory holds a ``.git`` entry, and its HEAD equals the
+    gitlink sha recorded in the checkout's commit. An uninitialized submodule
+    or one off that gitlink is a problem. A checkout that does not exist or
+    carries no ``.gitmodules`` has no problems.
+    """
+    if not checkout.exists():
+        return []
+    problems: list[str] = []
+    for path in _gitmodules_paths(checkout):
+        sub = checkout / path
+        if not (sub / ".git").exists():
+            problems.append(
+                f"the submodule {sub} is not initialized; run foxy-project module sync"
+            )
+            continue
+        tree = _run(["ls-tree", "HEAD", "--", path], cwd=checkout)
+        _check(tree, f"could not read the commit tree of {checkout}")
+        parts = tree.stdout.split()
+        if len(parts) < 3:
+            problems.append(
+                f"the submodule {sub} has no gitlink in the commit of {checkout}"
+            )
+            continue
+        recorded = parts[2]
+        try:
+            head = head_sha(sub)
+        except WorkspaceError as error:
+            problems.append(f"the submodule {sub}: {error}")
+            continue
+        if head != recorded:
+            problems.append(
+                f"the submodule {sub} is at {head}, the checkout commit records"
+                f" {recorded}; run foxy-project module sync"
+            )
+    return problems
+
+
+def verify_nested(checkout: Path, chain: tuple[Path, ...] = ()) -> list[str]:
+    """
+    The problems of the Foxy project declared inside the checkout at
+    ``checkout``.
+
+    Each module checkout of the nested default group must exist and its HEAD
+    must equal the locked sha of the ref the group selects for it. The
+    submodules of every nested checkout are verified too, and a nested
+    checkout whose ref carries nested is verified in turn. ``chain`` tracks
+    the resolved nested checkout roots entered so far; a repeated root is a
+    cycle problem naming the cycle. A checkout without a modules section has
+    no problems.
+    """
+    resolved = checkout.resolve()
+    if resolved in chain:
+        cycle = " -> ".join(str(path) for path in (*chain, resolved))
+        return [f"the nested Foxy projects form a cycle: {cycle}"]
+    try:
+        selection = _nested_selection(checkout)
+    except (ModuleConfigError, WorkspaceError) as error:
+        return [str(error)]
+    if selection is None:
+        return []
+    config, group, lock = selection
+    try:
+        _reject_escaping_paths(checkout, config)
+    except ModuleConfigError as error:
+        return [str(error)]
+    problems: list[str] = []
+    for module in config.modules.values():
+        ref_name = config.groups[group][module.name]
+        locked_sha = lock.shas.get((module.name, ref_name))
+        if locked_sha is None:
+            problems.append(
+                f"the nested {LOCK_FILE} has no entry for ref {ref_name!r} of"
+                f" module {module.name!r}; run foxy-project module lock inside"
+                f" {checkout}"
+            )
+            continue
+        if not module.path.exists():
+            problems.append(
+                f"the nested module checkout {module.path} is missing; run"
+                " foxy-project module sync"
+            )
+            continue
+        try:
+            head = head_sha(module.path)
+        except WorkspaceError as error:
+            problems.append(f"the nested module {module.name}: {error}")
+            continue
+        if head != locked_sha:
+            problems.append(
+                f"the nested module checkout {module.path} is at {head}, the"
+                f" nested lock expects {locked_sha} for ref {ref_name!r}; run"
+                " foxy-project module sync"
+            )
+        if module.refs[ref_name].nested:
+            problems.extend(verify_submodules(module.path))
+            problems.extend(verify_nested(module.path, (*chain, resolved)))
+    return problems
+
+
 def _gitdir_target(path: Path) -> Path | None:
     """
     The gitdir ``path``'s ``.git`` file points at, None when unusable.
@@ -238,8 +617,12 @@ def _is_worktree_of(path: Path, cache_dir: Path) -> bool:
 
 
 def _checkout_worktree(path: Path, sha: str) -> None:
-    """Detach the valid worktree at ``path`` on ``sha``; refuse a dirty tree."""
-    if is_dirty(path):
+    """Detach the valid worktree at ``path`` on ``sha``.
+
+    Only tracked changes refuse: untracked directories hold nested checkouts
+    and survive the detach, and submodule state has its own checks.
+    """
+    if has_tracked_changes(path):
         raise WorkspaceError(
             f"refusing to move the dirty checkout {path}; "
             "commit or stash the changes first"

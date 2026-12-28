@@ -9,6 +9,7 @@ from tomllib import loads as load_toml
 
 import pytest
 
+from foxy_project.modules import config_writing
 from foxy_project.modules.config import Module
 from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import ModulesConfig
@@ -237,6 +238,70 @@ def test_refs_entry_with_neither_ref_nor_sha_is_an_error(tmp_path: Path) -> None
     )
     with pytest.raises(ModuleConfigError, match="exactly one of 'ref' or 'sha'"):
         read_modules(tmp_path)
+
+
+def test_nested_defaults_to_true(tmp_path: Path) -> None:
+    (tmp_path / "foxy-project.toml").write_text(
+        "[modules.shared]\n"
+        'url = "https://example.com/shared.git"\n'
+        'path = "vendor/shared"\n'
+        'refs = { v1 = { ref = "v1" } }\n',
+        encoding="utf-8",
+    )
+    assert read_modules(tmp_path).modules["shared"].refs["v1"].nested is True
+
+
+@pytest.mark.parametrize("value,expected", [("true", True), ("false", False)])
+def test_explicit_nested_boolean_parses(
+    tmp_path: Path, value: str, expected: bool
+) -> None:
+    (tmp_path / "foxy-project.toml").write_text(
+        "[modules.shared]\n"
+        'url = "https://example.com/shared.git"\n'
+        'path = "vendor/shared"\n'
+        f'refs = {{ v1 = {{ ref = "v1", nested = {value} }} }}\n',
+        encoding="utf-8",
+    )
+    assert read_modules(tmp_path).modules["shared"].refs["v1"].nested is expected
+
+
+@pytest.mark.parametrize("value", ['"true"', '"false"', "0", "1", "[]", "{}"])
+def test_non_boolean_nested_is_an_error_naming_module_and_ref(
+    tmp_path: Path, value: str
+) -> None:
+    (tmp_path / "foxy-project.toml").write_text(
+        "[modules.shared]\n"
+        'url = "https://example.com/shared.git"\n'
+        'path = "vendor/shared"\n'
+        f'refs = {{ v1 = {{ ref = "v1", nested = {value} }} }}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ModuleConfigError) as exc_info:
+        read_modules(tmp_path)
+    message = str(exc_info.value)
+    assert "module 'shared'" in message
+    assert "ref 'v1'" in message
+    assert "'nested'" in message
+
+
+def test_writer_round_trip_keeps_false_and_drops_the_default(tmp_path: Path) -> None:
+    config_writing.write_entry(
+        tmp_path,
+        "shared",
+        config_writing.ModuleEntry(
+            url="https://example.com/shared.git",
+            path="vendor/shared",
+            refs={"off": Ref(sha="65c1c1f", nested=False), "on": Ref(ref="v1")},
+        ),
+        use_tool_name=False,
+    )
+    data = load_toml((tmp_path / "foxy-project.toml").read_text(encoding="utf-8"))
+    refs = data["modules"]["shared"]["refs"]
+    assert refs["off"] == {"sha": "65c1c1f", "nested": False}
+    assert refs["on"] == {"ref": "v1"}
+    config = read_modules(tmp_path)
+    assert config.modules["shared"].refs["off"].nested is False
+    assert config.modules["shared"].refs["on"].nested is True
 
 
 @pytest.mark.parametrize("legacy", ["ref", "sha"])

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 
 from pathlib import Path
+from tomllib import loads as load_toml
 
 import pytest
 
@@ -16,10 +17,13 @@ from click.testing import CliRunner
 
 from foxy_project.__main__ import cli as main
 from foxy_project.modules import workspace
+from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import Ref
 from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
+from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
+from foxy_project.modules.lock import write_lock
 from foxy_project.modules.workspace import WorkspaceError
 from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_cache
@@ -30,6 +34,9 @@ from foxy_project.modules.workspace import is_dirty
 from foxy_project.modules.workspace import is_tracked
 from foxy_project.modules.workspace import materialize_checkout
 from foxy_project.modules.workspace import resolve_ref
+from foxy_project.modules.workspace import sync_nested
+from foxy_project.modules.workspace import sync_submodules
+from foxy_project.modules.workspace import verify_nested
 
 
 def _git(args: list[str], cwd: Path) -> str:
@@ -120,11 +127,36 @@ def test_is_remote_url(url: str, expected: bool) -> None:
     assert workspace._is_remote_url(url) is expected
 
 
-def test_cache_path_lives_inside_the_parent_git_dir(tmp_path: Path) -> None:
+def test_cache_path_keys_on_the_checkout_path(tmp_path: Path) -> None:
     root = tmp_path / "project"
-    assert (
-        cache_path(root, "mod") == root / ".git" / "foxy-project" / "cache" / "mod.git"
+    cache_root = root / ".git" / "foxy-project" / "cache"
+    assert cache_path(root, root / "vendor" / "shared") == (
+        cache_root / "vendor" / "shared.git"
     )
+    # a nested checkout keys under its parent module path
+    assert cache_path(root, root / "vendor" / "shared" / "vendor" / "deep") == (
+        cache_root / "vendor" / "shared" / "vendor" / "deep.git"
+    )
+
+
+def test_cache_path_of_an_absolute_path_outside_the_root_flattens_the_key(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    outside = tmp_path / "elsewhere" / "repo"
+    cache = cache_path(root, outside)
+    cache_root = root / ".git" / "foxy-project" / "cache"
+    assert cache.parent == cache_root
+    # one flattened segment: no separator survives inside the key
+    expected = workspace._flatten_key(outside.resolve().as_posix())
+    assert cache.name == f"{expected}.git"
+    assert "/" not in cache.name
+
+
+def test_flatten_key_collapses_separators_and_drive_colons() -> None:
+    assert workspace._flatten_key("/srv/git/repo") == "srv-git-repo"
+    assert workspace._flatten_key("C:/Users/x/repo") == "C--Users-x-repo"
+    assert workspace._flatten_key("//server/share/repo") == "server-share-repo"
 
 
 def test_ensure_cache_local_clone_has_no_partial_clone_filter(
@@ -671,6 +703,178 @@ def test_add_new_module_writes_config_lock_and_default_group(
     assert "added module shared" in result.output
     assert "created group 'default' with shared = v1" in result.output
     assert "locked shared.v1" in result.output
+
+
+def _written_ref(root: Path, module: str, ref_name: str) -> dict[str, object]:
+    """The written pin of one ref, as parsed from foxy-project.toml."""
+    data = load_toml((root / "foxy-project.toml").read_text(encoding="utf-8"))
+    refs = data["modules"][module]["refs"]
+    assert isinstance(refs, dict)
+    written = refs[ref_name]
+    assert isinstance(written, dict)
+    return written
+
+
+def test_add_no_nested_writes_the_key(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--no-nested",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v1.0.0",
+        "nested": False,
+    }
+    assert read_modules(project).modules["shared"].refs["v1"].nested is False
+
+
+def test_add_without_the_flag_writes_no_nested_key(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {"ref": "v1.0.0"}
+    assert read_modules(project).modules["shared"].refs["v1"].nested is True
+
+
+def test_re_add_without_the_flag_keeps_the_stored_value(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    first = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--no-nested",
+        ],
+    )
+    assert first.exit_code == 0, first.stderr
+    # re-add the same ref name with a new pin and no flag: the value stays
+    second = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert second.exit_code == 0, second.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v0.2.0",
+        "nested": False,
+    }
+
+
+def test_flag_overrides_the_stored_value(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    base = [
+        "module",
+        "add",
+        "shared",
+        "--name",
+        "v1",
+        "--ref",
+        "v1.0.0",
+        "--url",
+        str(bare),
+        "--path",
+        "vendor/shared",
+    ]
+    assert runner.invoke(main, [*base, "--no-nested"]).exit_code == 0
+    # --nested flips the stored false back to the default: the key is dropped
+    result = runner.invoke(main, [*base, "--nested"])
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {"ref": "v1.0.0"}
+    # --no-nested writes false again
+    result = runner.invoke(main, [*base, "--no-nested"])
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v1.0.0",
+        "nested": False,
+    }
+
+
+def test_new_ref_of_an_existing_module_defaults_to_nested_true(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    base = [
+        "module",
+        "add",
+        "shared",
+        "--url",
+        str(bare),
+        "--path",
+        "vendor/shared",
+    ]
+    first = runner.invoke(
+        main, [*base, "--name", "v1", "--ref", "v1.0.0", "--no-nested"]
+    )
+    assert first.exit_code == 0, first.stderr
+    second = runner.invoke(main, [*base, "--name", "v2", "--ref", "v0.2.0"])
+    assert second.exit_code == 0, second.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v1.0.0",
+        "nested": False,
+    }
+    assert _written_ref(project, "shared", "v2") == {"ref": "v0.2.0"}
 
 
 def test_add_re_adds_changed_pin_in_place_and_updates_every_group(
@@ -1273,7 +1477,7 @@ def test_remove_module_delete_checkout_and_dirty_refusal(
     )
     checkout = project / "vendor" / "shared"
     materialize_checkout(
-        str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
+        str(bare), str(remote["first"]), checkout, cache_path(project, checkout)
     )
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
     result = runner.invoke(main, ["module", "remove", "shared", "--delete-checkout"])
@@ -1307,7 +1511,7 @@ def test_remove_delete_checkout_deletes_the_worktree_and_the_cache(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
-    cache = cache_path(project, "shared")
+    cache = cache_path(project, checkout)
     assert checkout.is_dir()
     assert cache.is_dir()
     result = runner.invoke(main, ["module", "remove", "shared", "--delete-checkout"])
@@ -1343,7 +1547,7 @@ def test_remove_plain_keeps_the_checkout_and_the_cache(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
     checkout = project / "vendor" / "shared"
-    cache = cache_path(project, "shared")
+    cache = cache_path(project, checkout)
     result = runner.invoke(main, ["module", "remove", "shared"])
     assert result.exit_code == 0, result.stderr
     # both the worktree and the cache stay on disk
@@ -1372,7 +1576,7 @@ def test_readd_after_delete_checkout_syncs_with_a_fresh_cache_clone(
         == 0
     )
     checkout = project / "vendor" / "shared"
-    cache = cache_path(project, "shared")
+    cache = cache_path(project, checkout)
     assert not checkout.exists()
     assert not cache.exists()
     # re-adding the module and syncing clones a fresh cache
@@ -1464,7 +1668,7 @@ def test_sync_bare_uses_state_then_default_group(
     assert head_sha(checkout) == remote["second"]
     # drift: the recorded state wins over default-group on a bare sync
     materialize_checkout(
-        str(bare), str(remote["first"]), checkout, cache_path(project, "shared")
+        str(bare), str(remote["first"]), checkout, cache_path(project, checkout)
     )
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
@@ -1533,7 +1737,7 @@ def test_sync_creates_the_cache_and_a_worktree_not_a_clone(
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 0, result.stderr
     checkout = project / "vendor" / "shared"
-    cache = cache_path(project, "shared")
+    cache = cache_path(project, checkout)
     # the cache is a bare repository, the checkout a worktree and not a clone
     assert _git(["rev-parse", "--is-bare-repository"], cache) == "true"
     assert (checkout / ".git").is_file()
@@ -1750,7 +1954,7 @@ def test_check_verifies_the_active_selection_only(
     assert runner.invoke(main, ["module", "check"]).exit_code == 0
     # a drifted checkout of the selected ref fails
     materialize_checkout(
-        str(bare), str(remote["second"]), checkout, cache_path(project, "shared")
+        str(bare), str(remote["second"]), checkout, cache_path(project, checkout)
     )
     result = runner.invoke(main, ["module", "check"])
     assert result.exit_code == 1
@@ -1876,3 +2080,755 @@ def test_modules_help_still_loads(runner: CliRunner, project: Path) -> None:
     assert result.exit_code == 0, result.stderr
     for command in ("add", "remove", "lock", "sync", "check", "list", "edit"):
         assert command in result.output
+
+
+def test_sync_migrates_a_legacy_name_keyed_cache(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    # the old layout: the cache sits at cache/<name>.git with the worktree on it
+    legacy = project / ".git" / "foxy-project" / "cache" / "shared.git"
+    checkout = project / "vendor" / "shared"
+    materialize_checkout(str(bare), str(remote["first"]), checkout, legacy)
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    cache = cache_path(project, checkout)
+    assert cache.is_dir()
+    assert not legacy.exists()
+    assert head_sha(checkout) == remote["first"]
+    # the worktree links were repaired onto the new cache
+    assert workspace._is_worktree_of(checkout, cache) is True
+
+
+def test_migration_deletes_the_legacy_cache_when_the_new_key_exists(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    cache_root = project / ".git" / "foxy-project" / "cache"
+    legacy = cache_root / "shared.git"
+    ensure_cache(str(bare), legacy)
+    cache = cache_path(project, project / "vendor" / "shared")
+    ensure_cache(str(bare), cache)
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    # the disposable legacy copy is gone; the path-keyed cache serves the sync
+    assert not legacy.exists()
+    assert cache.is_dir()
+    assert head_sha(project / "vendor" / "shared") == remote["first"]
+
+
+def test_migration_keeps_the_cache_when_the_key_is_already_the_legacy_key(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    # a module named like its checkout path: the legacy key and the path key
+    # name the same directory, which migration must not delete
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"mod": (str(bare), "mod", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"mod": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0, "stderr missing"
+    cache = cache_path(project, project / "mod")
+    assert cache == project / ".git" / "foxy-project" / "cache" / "mod.git"
+    assert cache.is_dir()
+    # the second sync runs the migration guard and keeps the cache
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert cache.is_dir()
+    assert head_sha(project / "mod") == remote["first"]
+
+
+def _init_repo(path: Path) -> None:
+    """Init a git repository with a local identity."""
+    path.mkdir(parents=True)
+    _git(["init", "-q"], path)
+    _git(["config", "user.name", "John Doe"], path)
+    _git(["config", "user.email", "john.doe@email"], path)
+    _git(["config", "commit.gpgsign", "false"], path)
+
+
+def _add_submodule(repo: Path, url: Path, name: str, path: str, sha: str) -> None:
+    """Declare one submodule by hand: a ``.gitmodules`` entry plus the gitlink.
+
+    ``git submodule add`` is not used: git blocks local-path submodule
+    clones by default, and these fixtures populate the submodule directories
+    with plain clones instead. The url is posix style because backslashes
+    are config escapes.
+    """
+    entry = f'[submodule "{name}"]\n\tpath = {path}\n\turl = {url.as_posix()}\n'
+    gitmodules = repo / ".gitmodules"
+    with gitmodules.open("a", encoding="utf-8") as stream:
+        stream.write(entry)
+    _git(["add", ".gitmodules"], repo)
+    _git(["update-index", "--add", "--cacheinfo", f"160000,{sha},{path}"], repo)
+    _git(["commit", "-qm", f"feat: add {name} submodule"], repo)
+
+
+@pytest.fixture
+def submodule_chain(tmp_path: Path) -> dict[str, object]:
+    """
+    Two nested repositories: ``outer`` vendors ``mid`` as the submodule
+    ``mid_dir``, and ``mid`` vendors ``leaf`` as ``deep_dir``. The leaf has
+    two commits, so a pointer move is observable.
+    """
+    leaf = tmp_path / "leaf"
+    _init_repo(leaf)
+    (leaf / "file.txt").write_text("leaf one", encoding="utf-8")
+    _git(["add", "file.txt"], leaf)
+    _git(["commit", "-qm", "feat: leaf one"], leaf)
+    leaf_first = _git(["rev-parse", "HEAD"], leaf)
+    (leaf / "file.txt").write_text("leaf two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: leaf two"], leaf)
+    leaf_second = _git(["rev-parse", "HEAD"], leaf)
+
+    mid = tmp_path / "mid"
+    _init_repo(mid)
+    (mid / "file.txt").write_text("mid", encoding="utf-8")
+    _git(["add", "file.txt"], mid)
+    _git(["commit", "-qm", "feat: mid"], mid)
+    _add_submodule(mid, leaf, "deep_dir", "deep_dir", leaf_first)
+
+    outer = tmp_path / "outer"
+    _init_repo(outer)
+    (outer / "file.txt").write_text("outer", encoding="utf-8")
+    _git(["add", "file.txt"], outer)
+    _git(["commit", "-qm", "feat: outer"], outer)
+    mid_sha = _git(["rev-parse", "HEAD"], mid)
+    _add_submodule(outer, mid, "mid_dir", "mid_dir", mid_sha)
+    return {
+        "outer": outer,
+        "mid": mid,
+        "leaf": leaf,
+        "leaf_first": leaf_first,
+        "leaf_second": leaf_second,
+        "mid_sha": mid_sha,
+    }
+
+
+def _write_nested_config(
+    repo: Path,
+    alpha_url: str,
+    beta_url: str,
+    alpha_sha: str,
+    beta_sha: str,
+    *,
+    with_group: bool = True,
+) -> None:
+    """Write the foxy-project.toml of a nested Foxy project: modules alpha and
+    beta at vendor paths, each pinned by sha, selected by the release group."""
+    lines: list[str] = []
+    if with_group:
+        lines.append('default-group = "release"')
+        lines.append("")
+    for name, url, sha in (
+        ("alpha", alpha_url, alpha_sha),
+        ("beta", beta_url, beta_sha),
+    ):
+        lines.append(f"[modules.{name}]")
+        lines.append(f'url = "{url}"')
+        lines.append(f'path = "vendor/{name}"')
+        lines.append("")
+        lines.append(f"[modules.{name}.refs]")
+        lines.append(f'v1 = {{ sha = "{sha}" }}')
+        lines.append("")
+    lines.append("[groups]")
+    lines.append('release = { alpha = "v1", beta = "v1" }')
+    (repo / "foxy-project.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _build_foxy_module(
+    tmp_path: Path, *, with_lock: bool = True, with_group: bool = True
+) -> dict[str, object]:
+    """
+    A module repo that is itself a Foxy project, and the repos it vendors.
+
+    ``alpha`` carries two commits. The nested project declares ``alpha`` and
+    ``beta`` at vendor paths, pins them by sha in a committed lock, and
+    selects them through the ``release`` default group. ``nested_sha`` is the
+    first commit of the module repo, holding the configuration and the lock.
+    Set ``with_lock`` or ``with_group`` to False to leave out a precondition.
+    """
+    alpha = tmp_path / "alpha"
+    _init_repo(alpha)
+    (alpha / "file.txt").write_text("alpha one", encoding="utf-8")
+    _git(["add", "file.txt"], alpha)
+    _git(["commit", "-qm", "feat: alpha one"], alpha)
+    alpha_first = _git(["rev-parse", "HEAD"], alpha)
+    (alpha / "file.txt").write_text("alpha two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: alpha two"], alpha)
+    alpha_second = _git(["rev-parse", "HEAD"], alpha)
+
+    beta = tmp_path / "beta"
+    _init_repo(beta)
+    (beta / "file.txt").write_text("beta", encoding="utf-8")
+    _git(["add", "file.txt"], beta)
+    _git(["commit", "-qm", "feat: beta"], beta)
+    beta_sha = _git(["rev-parse", "HEAD"], beta)
+
+    nested = tmp_path / "nested"
+    _init_repo(nested)
+    _write_nested_config(
+        nested,
+        alpha.as_posix(),
+        beta.as_posix(),
+        alpha_first,
+        beta_sha,
+        with_group=with_group,
+    )
+    if with_lock:
+        write_lock(
+            Lock(shas={("alpha", "v1"): alpha_first, ("beta", "v1"): beta_sha}),
+            nested,
+        )
+        _git(["add", "foxy-project.toml", LOCK_FILE], nested)
+    else:
+        _git(["add", "foxy-project.toml"], nested)
+    _git(["commit", "-qm", "feat: nested foxy project"], nested)
+    return {
+        "nested": nested,
+        "alpha": alpha,
+        "beta": beta,
+        "alpha_first": alpha_first,
+        "alpha_second": alpha_second,
+        "beta_sha": beta_sha,
+        "nested_sha": _git(["rev-parse", "HEAD"], nested),
+    }
+
+
+def test_sync_submodules_is_a_noop_without_gitmodules(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    _init_repo(plain)
+    (plain / "file.txt").write_text("x", encoding="utf-8")
+    _git(["add", "file.txt"], plain)
+    _git(["commit", "-qm", "feat: first"], plain)
+    sync_submodules(plain)  # returns None: no .gitmodules to process
+
+
+def test_sync_submodules_moves_a_nested_pointer_to_the_recorded_sha(
+    submodule_chain: dict[str, object], tmp_path: Path
+) -> None:
+    outer = submodule_chain["outer"]
+    mid = submodule_chain["mid"]
+    leaf = submodule_chain["leaf"]
+    assert isinstance(outer, Path)
+    assert isinstance(mid, Path)
+    assert isinstance(leaf, Path)
+    checkout = tmp_path / "checkout"
+    _git(["clone", "-q", str(outer), str(checkout)], tmp_path)
+    mid_dir = checkout / "mid_dir"
+    _git(["clone", "-q", str(mid), str(mid_dir)], tmp_path)
+    deep_dir = mid_dir / "deep_dir"
+    _git(["clone", "-q", str(leaf), str(deep_dir)], tmp_path)
+    # the leaf clone sits at its tip; the recorded pointer is the first commit
+    assert head_sha(deep_dir) == submodule_chain["leaf_second"]
+    sync_submodules(checkout)
+    # the recursive update detached the leaf on the recorded sha, offline
+    assert head_sha(deep_dir) == submodule_chain["leaf_first"]
+    assert head_sha(mid_dir) == submodule_chain["mid_sha"]
+    assert not is_dirty(checkout)
+
+
+def test_sync_submodules_refuses_a_dirty_submodule_naming_the_path(
+    submodule_chain: dict[str, object], tmp_path: Path
+) -> None:
+    outer = submodule_chain["outer"]
+    mid = submodule_chain["mid"]
+    leaf = submodule_chain["leaf"]
+    assert isinstance(outer, Path)
+    assert isinstance(mid, Path)
+    assert isinstance(leaf, Path)
+    checkout = tmp_path / "checkout"
+    _git(["clone", "-q", str(outer), str(checkout)], tmp_path)
+    mid_dir = checkout / "mid_dir"
+    _git(["clone", "-q", str(mid), str(mid_dir)], tmp_path)
+    deep_dir = mid_dir / "deep_dir"
+    _git(["clone", "-q", str(leaf), str(deep_dir)], tmp_path)
+    (deep_dir / "local.txt").write_text("uncommitted", encoding="utf-8")
+    with pytest.raises(WorkspaceError) as exc_info:
+        sync_submodules(checkout)
+    message = str(exc_info.value)
+    # the refusal names the dirty submodule path and leaves the tree alone
+    assert str(deep_dir) in message
+    assert "uncommitted changes" in message
+    assert head_sha(deep_dir) == submodule_chain["leaf_second"]
+
+
+def test_sync_folds_a_submodule_failure_into_the_module_error(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    """A module whose submodule cannot be cloned fails at the submodule step.
+
+    The error folds into the module entry, the remaining modules still sync,
+    and sync exits 1. The fixture points the submodule at a url that does not
+    exist: git blocks local-path submodule clones by default, and the update
+    fails under any protocol setting.
+    """
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    # the module repo carries a .gitmodules entry whose url does not exist
+    module_repo = project / "modrepo"
+    _init_repo(module_repo)
+    (module_repo / "file.txt").write_text("module", encoding="utf-8")
+    _git(["add", "file.txt"], module_repo)
+    _git(["commit", "-qm", "feat: module"], module_repo)
+    missing = (project / "missing.git").as_posix()
+    (module_repo / ".gitmodules").write_text(
+        f'[submodule "dep"]\n\tpath = dep\n\turl = {missing}\n', encoding="utf-8"
+    )
+    _git(["add", ".gitmodules"], module_repo)
+    # the gitlink points at a sha of the unrelated remote fixture: gitlink
+    # entries are not validated, and the clone fails on the missing url
+    _git(
+        ["update-index", "--add", "--cacheinfo", f"160000,{remote['first']},dep"],
+        module_repo,
+    )
+    _git(["commit", "-qm", "feat: add dep"], module_repo)
+    module_sha = _git(["rev-parse", "HEAD"], module_repo)
+    _write_modules_config(
+        project,
+        {
+            "broken": (str(module_repo), "vendor/broken", {"v1": ("sha", module_sha)}),
+            "healthy": (str(bare), "vendor/healthy", {"v1": ("ref", "v1.0.0")}),
+        },
+        groups={"release": {"broken": "v1", "healthy": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 1
+    assert "broken" in result.stderr
+    assert "submodule" in result.stderr
+    # the remaining modules still sync
+    assert "synced healthy" in result.output
+    assert head_sha(project / "vendor" / "healthy") == remote["first"]
+
+
+def test_sync_materializes_a_nested_foxy_project(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures")
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert "synced nested" in result.output
+    checkout = project / "vendor" / "nested"
+    assert head_sha(checkout) == world["nested_sha"]
+    alpha_checkout = checkout / "vendor" / "alpha"
+    beta_checkout = checkout / "vendor" / "beta"
+    assert head_sha(alpha_checkout) == world["alpha_first"]
+    assert head_sha(beta_checkout) == world["beta_sha"]
+    # the nested checkouts cache under their own path keys
+    cache_root = project / ".git" / "foxy-project" / "cache"
+    assert (cache_root / "vendor" / "nested.git").is_dir()
+    assert (cache_root / "vendor" / "nested" / "vendor" / "alpha.git").is_dir()
+    assert (cache_root / "vendor" / "nested" / "vendor" / "beta.git").is_dir()
+    # the .gitignore entry stays top-level: the nested paths sit inside the
+    # ignored directory, and writing them would dirty the module checkout
+    assert (project / ".gitignore").read_text(encoding="utf-8") == "vendor/nested/\n"
+    # a second sync is a no-op: the nested content does not read as dirty
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(alpha_checkout) == world["alpha_first"]
+    assert head_sha(beta_checkout) == world["beta_sha"]
+    # and check passes on the whole nested tree
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+
+
+def test_sync_moves_the_nested_checkouts_with_a_group_switch(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures")
+    nested = world["nested"]
+    alpha = world["alpha"]
+    assert isinstance(nested, Path)
+    assert isinstance(alpha, Path)
+    # a second nested commit whose lock pins alpha at its second commit
+    write_lock(
+        Lock(
+            shas={
+                ("alpha", "v1"): str(world["alpha_second"]),
+                ("beta", "v1"): str(world["beta_sha"]),
+            }
+        ),
+        nested,
+    )
+    _git(["commit", "-qam", "fix: relock alpha"], nested)
+    nested_second = _git(["rev-parse", "HEAD"], nested)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {
+                    "v1": ("sha", str(world["nested_sha"])),
+                    "v2": ("sha", nested_second),
+                },
+            )
+        },
+        groups={"release": {"nested": "v1"}, "dev": {"nested": "v2"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0
+    checkout = project / "vendor" / "nested"
+    alpha_checkout = checkout / "vendor" / "alpha"
+    assert head_sha(checkout) == world["nested_sha"]
+    assert head_sha(alpha_checkout) == world["alpha_first"]
+    # the parent group switch moves the nested checkout and its tree
+    result = runner.invoke(main, ["module", "sync", "dev"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == nested_second
+    assert head_sha(alpha_checkout) == world["alpha_second"]
+    assert head_sha(checkout / "vendor" / "beta") == world["beta_sha"]
+    # switching back moves them again
+    assert runner.invoke(main, ["module", "sync", "release"]).exit_code == 0
+    assert head_sha(checkout) == world["nested_sha"]
+    assert head_sha(alpha_checkout) == world["alpha_first"]
+
+
+def test_sync_fails_on_a_missing_nested_lock_with_the_fix_hint(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures", with_lock=False)
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 1
+    # the error names the nested checkout root and the fix
+    assert str(project / "vendor" / "nested") in result.stderr
+    assert "module lock" in result.stderr
+    assert "commit" in result.stderr
+    # check reports the same precondition failure
+    assert runner.invoke(main, ["module", "check"]).exit_code == 1
+
+
+def test_sync_fails_on_a_missing_nested_default_group_with_the_fix_hint(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures", with_group=False)
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 1
+    assert str(project / "vendor" / "nested") in result.stderr
+    assert "default-group" in result.stderr
+
+
+def test_check_verifies_nested_drift_and_repairs_it(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures")
+    nested = world["nested"]
+    alpha = world["alpha"]
+    assert isinstance(nested, Path)
+    assert isinstance(alpha, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0
+    checkout = project / "vendor" / "nested"
+    alpha_checkout = checkout / "vendor" / "alpha"
+    beta_checkout = checkout / "vendor" / "beta"
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+    # drift: a nested checkout moves off the sha its nested lock pins
+    materialize_checkout(
+        str(alpha),
+        str(world["alpha_second"]),
+        alpha_checkout,
+        cache_path(project, alpha_checkout),
+    )
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(alpha_checkout) in result.stderr
+    assert "module sync" in result.stderr
+    # --sync repairs it through the same recursion
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(alpha_checkout) == world["alpha_first"]
+    # a missing nested checkout fails too, and --sync recreates it
+    shutil.rmtree(beta_checkout)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert "missing" in result.stderr
+    assert str(beta_checkout) in result.stderr
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(beta_checkout) == world["beta_sha"]
+
+
+def test_check_verifies_submodule_gitlinks(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    """A module checkout carrying a submodule: check fails when the submodule
+    sits off the gitlink recorded in the checkout's commit, without the
+    top-level dirty warning, and check --sync moves it back onto the gitlink.
+
+    The submodule directory is a plain clone: git blocks local-path submodule
+    clones by default, so the fixture cannot rely on ``submodule update
+    --init`` to clone it, and the materialize step runs without the CLI sync
+    for the same reason.
+    """
+    leaf = tmp_path / "fixtures" / "leaf"
+    _init_repo(leaf)
+    (leaf / "file.txt").write_text("leaf one", encoding="utf-8")
+    _git(["add", "file.txt"], leaf)
+    _git(["commit", "-qm", "feat: leaf one"], leaf)
+    leaf_first = _git(["rev-parse", "HEAD"], leaf)
+    (leaf / "file.txt").write_text("leaf two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: leaf two"], leaf)
+    leaf_second = _git(["rev-parse", "HEAD"], leaf)
+
+    module_repo = tmp_path / "fixtures" / "modrepo"
+    _init_repo(module_repo)
+    (module_repo / "file.txt").write_text("module", encoding="utf-8")
+    _git(["add", "file.txt"], module_repo)
+    _git(["commit", "-qm", "feat: module"], module_repo)
+    _add_submodule(module_repo, leaf, "dep", "dep", leaf_first)
+    module_sha = _git(["rev-parse", "HEAD"], module_repo)
+
+    _write_modules_config(
+        project,
+        {"mod": (str(module_repo), "vendor/mod", {"v1": ("sha", module_sha)})},
+        groups={"release": {"mod": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "mod"
+    materialize_checkout(
+        str(module_repo), module_sha, checkout, cache_path(project, checkout)
+    )
+    dep = checkout / "dep"
+    _git(["clone", "-q", str(leaf), str(dep)], project)
+    _git(["checkout", "-q", "--detach", leaf_first], dep)
+    # aligned: check passes
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+    # drift: the submodule moves off the recorded gitlink
+    _git(["checkout", "-q", "--detach", leaf_second], dep)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(dep) in result.stderr
+    assert "module sync" in result.stderr
+    # the off-gitlink submodule does not trigger the dirty warning
+    assert "uncommitted changes" not in result.stderr
+    # --sync moves it back onto the gitlink
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(dep) == leaf_first
+    # an uninitialized submodule is a failure too
+    workspace.remove_tree(dep)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert "not initialized" in result.stderr
+
+
+def test_sync_skips_nested_content_for_a_ref_with_nested_false(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures")
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    nested_sha = str(world["nested_sha"])
+    (project / "pyproject.toml").write_text(
+        "[tool.foxy-project]\n"
+        'default-group = "release"\n'
+        "\n"
+        "[tool.foxy-project.modules.nested]\n"
+        f'url = "{str(nested).replace(chr(92), "/")}"\n'
+        'path = "vendor/nested"\n'
+        "\n"
+        "[tool.foxy-project.modules.nested.refs]\n"
+        f'v1 = {{ sha = "{nested_sha}", nested = false }}\n'
+        "\n"
+        "[tool.foxy-project.groups]\n"
+        'release = { nested = "v1" }\n',
+        encoding="utf-8",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "nested"
+    assert head_sha(checkout) == world["nested_sha"]
+    # the nested flag disables both recursions: no nested checkouts
+    assert not (checkout / "vendor" / "alpha").exists()
+    assert not (checkout / "vendor" / "beta").exists()
+    # check skips the nested content of the ref too
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+
+
+def test_sync_nested_without_a_modules_section_is_a_noop(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    _init_repo(checkout)
+    (checkout / "file.txt").write_text("x", encoding="utf-8")
+    _git(["add", "file.txt"], checkout)
+    _git(["commit", "-qm", "feat: first"], checkout)
+    # no config file at all
+    sync_nested(tmp_path, checkout)
+    # a config file without a modules section
+    (checkout / "foxy-project.toml").write_text("[other]\nkey = 1\n", encoding="utf-8")
+    sync_nested(tmp_path, checkout)
+    # and verify reports nothing
+    assert verify_nested(checkout) == []
+
+
+def test_sync_nested_rejects_an_escaping_module_path(tmp_path: Path) -> None:
+    nested = tmp_path / "nested"
+    _init_repo(nested)
+    sha = "a" * 40
+    (nested / "foxy-project.toml").write_text(
+        'default-group = "release"\n'
+        "\n"
+        "[modules.out]\n"
+        f'url = "{(tmp_path / "out").as_posix()}"\n'
+        'path = "../out"\n'
+        "\n"
+        "[modules.out.refs]\n"
+        f'v1 = {{ sha = "{sha}" }}\n'
+        "\n"
+        "[groups]\n"
+        'release = { out = "v1" }\n',
+        encoding="utf-8",
+    )
+    write_lock(Lock(shas={("out", "v1"): sha}), nested)
+    _git(["add", "foxy-project.toml", LOCK_FILE], nested)
+    _git(["commit", "-qm", "feat: nested project"], nested)
+    with pytest.raises(ModuleConfigError) as exc_info:
+        sync_nested(tmp_path, nested)
+    message = str(exc_info.value)
+    assert "module 'out'" in message
+    assert "escapes the nested checkout root" in message
+    # verify reports the same configuration error
+    problems = verify_nested(nested)
+    assert len(problems) == 1
+    assert "escapes the nested checkout root" in problems[0]
+
+
+def test_nested_cycle_guards_name_the_cycle(tmp_path: Path) -> None:
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    resolved = nested.resolve()
+    with pytest.raises(WorkspaceError) as exc_info:
+        sync_nested(tmp_path, nested, chain=(resolved,))
+    message = str(exc_info.value)
+    assert "cycle" in message
+    assert str(resolved) in message
+    problems = verify_nested(nested, chain=(resolved,))
+    assert len(problems) == 1
+    assert "cycle" in problems[0]
+    assert str(resolved) in problems[0]
+
+
+def test_remove_delete_checkout_removes_the_nested_caches(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_foxy_module(tmp_path / "fixtures")
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0
+    checkout = project / "vendor" / "nested"
+    cache_root = project / ".git" / "foxy-project" / "cache"
+    assert (cache_root / "vendor" / "nested.git").is_dir()
+    assert (cache_root / "vendor" / "nested" / "vendor" / "alpha.git").is_dir()
+    # git reports the nested checkouts as untracked, so the checkout reads
+    # as dirty and the removal refuses without --force, naming the untracked
+    # content as the reason
+    result = runner.invoke(main, ["module", "remove", "nested", "--delete-checkout"])
+    assert result.exit_code == 1
+    assert "dirty" in result.stderr
+    assert "untracked content" in result.stderr
+    assert "--force" in result.stderr
+    result = runner.invoke(
+        main, ["module", "remove", "nested", "--delete-checkout", "--force"]
+    )
+    assert result.exit_code == 0, result.stderr
+    assert not checkout.exists()
+    assert not (cache_root / "vendor" / "nested.git").exists()
+    # every cache entry under the module path prefix is gone
+    assert not (cache_root / "vendor" / "nested").exists()
+    assert (
+        "deleted nested caches under .git/foxy-project/cache/vendor/nested"
+        in result.output
+    )

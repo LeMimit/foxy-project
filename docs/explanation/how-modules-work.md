@@ -26,6 +26,10 @@ Each module gets one bare repository cache under `.git/foxy-project/cache/`. Eve
 
 Module paths are appended to `.gitignore` when `sync` materializes them. `check` verifies that git does not track the path, which catches leftover submodule gitlinks after a migration.
 
+### Nested content
+
+A module checkout can carry git submodules or declare a Foxy project of its own. `sync` materializes both: submodules update after the checkout lands, and a nested project syncs from its committed lock and default group, never resolving refs from the parent. The recursion tracks the chain of nested checkout roots and fails on a repeated root. Each ref pin carries a `nested` flag, default true, that opts a ref out. The parent lock stays flat: nested shas live in the nested project's own lock, committed with the module repo.
+
 ## Alternatives considered
 
 - **Git submodules.** Rejected for the reasons above: one ref per submodule, hand-driven switching, and index coupling.

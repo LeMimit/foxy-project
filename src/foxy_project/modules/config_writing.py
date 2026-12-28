@@ -118,7 +118,8 @@ def _ensure_sub_table(parent: dict[str, object], key: str) -> dict[str, object]:
 
 
 def _pin_item(pin: Ref) -> tomlkit.items.InlineTable:
-    """The inline table of one ref pin: exactly one of ref or sha."""
+    """The inline table of one ref pin: exactly one of ref or sha, plus
+    nested only when it is False."""
     if (pin.ref is None) == (pin.sha is None):
         raise ConfigWritingError(
             "a ref pin must set exactly one of 'ref' or 'sha', not both"
@@ -128,6 +129,8 @@ def _pin_item(pin: Ref) -> tomlkit.items.InlineTable:
         item["ref"] = pin.ref
     else:
         item["sha"] = pin.sha
+    if not pin.nested:
+        item["nested"] = False
     return item
 
 

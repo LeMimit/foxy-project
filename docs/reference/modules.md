@@ -32,6 +32,7 @@ Each module declares a `url`, a `path`, and a `refs` table.
 - `url` is a git repository url or a local filesystem path.
 - `path` is the checkout location, resolved relative to the project root. Absolute paths are kept as-is.
 - `refs` maps a ref name to exactly one pin: `{ ref = "..." }` for a git ref or `{ sha = "..." }` for a commit sha. Ref names are unique within a module.
+- Each pin takes an optional `nested` boolean, default `true`. When `false`, `sync` and `check` skip the nested content of the checkout for that ref: git submodules and a Foxy project declared inside the checkout. Any other value is a configuration error.
 
 ### Groups
 
@@ -47,7 +48,7 @@ The configuration is validated on every read. `list`, `lock`, `sync`, and `check
 
 - `foxy-project.lock` at the project root, committed. It holds the resolved sha of every ref pin. `lock` rewrites it from the configuration.
 - `.git/foxy-project/state.toml` holds the selected group under `[modules] group`. It is never committed.
-- `.git/foxy-project/cache/` holds one bare repository cache per module. Checkouts are git worktrees of these caches.
+- `.git/foxy-project/cache/` holds one bare repository cache per module, keyed by the checkout path relative to the project root: `cache/vendor/shared.git`. The checkouts of a nested Foxy project cache under the same hierarchy: `cache/vendor/shared/vendor/deep.git`. A module path outside the project root keys on a flattened full path. `sync` migrates a cache stored under the old name-keyed layout (`cache/<name>.git`) to the path key. Checkouts are git worktrees of these caches.
 - `.gitignore` gains a line for each module path when `sync` materializes a checkout.
 
 ## Commands
@@ -57,7 +58,7 @@ Every parameter is a flag or argument. The commands never prompt.
 ### add
 
 ```console
-foxy-project module add NAME --name REFNAME (--ref REF | --sha SHA) [--url URL] [--path PATH] [--pyproject]
+foxy-project module add NAME --name REFNAME (--ref REF | --sha SHA) [--url URL] [--path PATH] [--pyproject] [--nested | --no-nested]
 foxy-project module add group GROUP --module NAME=REF [--module NAME=REF ...]
 ```
 
@@ -65,6 +66,7 @@ The ref form declares or updates a module ref:
 
 - `--url` and `--path` are required only when the module does not exist yet. For an existing module they must match the declaration.
 - Re-adding an existing ref name updates its pin in place.
+- `--nested` and `--no-nested` set the `nested` flag of the pin. A new ref defaults to `true`. Re-adding an existing ref without a flag keeps the stored value. A flag overrides it when given.
 - `add` never syncs. It writes the configuration, resolves the lock entry, and stops. On any failure, the configuration file and `foxy-project.lock` are restored byte for byte.
 - The module joins every existing group with the new ref, and the command prints every group touched. The first `add` creates a `default` group holding the new module and sets `default-group = "default"`.
 
@@ -90,7 +92,7 @@ foxy-project module remove group GROUP
 ```
 
 - `remove NAME --name REF` deletes one ref and its lock entries. It refuses while any group still names the ref, unless `--force` rewrites the groups to drop it. It refuses the module's last ref and points to `remove NAME`.
-- `remove NAME` deletes the whole module: it drops the module from every group and removes all its lock entries. The checkout stays unless `--delete-checkout` removes the checkout directory, the cache under `.git/foxy-project/cache/`, and the `.gitignore` line. That flag refuses a dirty checkout unless `--force` is given.
+- `remove NAME` deletes the whole module: it drops the module from every group and removes all its lock entries. The checkout stays unless `--delete-checkout` removes the checkout directory, the cache at the module path key, every nested cache under that path, and the `.gitignore` line. That flag refuses a dirty checkout unless `--force` is given.
 - `remove group GROUP` deletes one group. Removing the default group transfers `default-group` to another group or clears it when no group remains.
 
 ### lock
@@ -111,15 +113,24 @@ Materializes the group's checkouts from the lock, in place: fetch and checkout a
 
 A bare `sync` uses the selected group from the local state when present, else `default-group`. `sync GROUP` records GROUP in the local state first, then materializes.
 
+For a ref whose `nested` flag is set, `sync` also handles the nested content of the checkout:
+
+- **Git submodules.** After the checkout lands on the locked sha, `sync` runs `git submodule update --init --recursive`. It refuses when a submodule has uncommitted changes, and the error names the path. Committed-only divergence inside a submodule is left to git, which detaches the submodule onto the recorded pointer.
+- **Nested Foxy projects.** When the checkout declares a modules section, `sync` materializes its modules from the nested project's committed `foxy-project.lock` and its `default-group`. The nested checkout must commit the lock and set a default group; when either is missing, the sync fails with an error naming the nested checkout root and the fix. Refs are never re-resolved. Nested checkouts materialize through the same cache-first worktree mechanism, keyed under the project root, and carry their own nested content in turn. A repeated nested checkout root is a cycle error naming the cycle. A nested module path that escapes the nested checkout root is a configuration error.
+
+`.gitignore` entries stay top-level only: nested paths sit inside an already ignored directory. A failure inside nested content folds into the module's error entry; the remaining modules still sync, and the command exits with code 1.
+
 ### check
 
 ```console
 foxy-project module check [--sync]
 ```
 
-Verifies the selected group only: for each module, the checkout exists, HEAD equals the locked sha of the ref the selection uses, and the path is not tracked by the parent git repository. Unused refs are not checked. Any failure exits with code 1. Dirty working trees are warnings only.
+Verifies the selected group only: for each module, the checkout exists, HEAD equals the locked sha of the ref the selection uses, and the path is not tracked by the parent git repository. Unused refs are not checked. Any failure exits with code 1.
 
-`--sync` materializes missing and drifted checkouts from the selection and never rewrites the lock.
+For a ref whose `nested` flag is set, `check` verifies the nested content too. Every submodule of the checkout must be initialized and sit on the gitlink recorded in the checkout's commit; an uninitialized or drifted submodule is a failure. Every checkout of a nested Foxy project must exist at the sha its committed lock pins for the ref the nested default group selects. The dirty working-tree warning covers the tracked files of the checkout, not submodule state: a submodule off its gitlink is the failure above, and uncommitted work inside a submodule surfaces when `sync` refuses it.
+
+`--sync` materializes missing and drifted checkouts through the same recursion, submodules and nested checkouts included, and never rewrites the lock.
 
 ### list
 
