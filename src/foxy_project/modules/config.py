@@ -23,10 +23,16 @@ class ModuleConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Ref:
-    """One named pin of a module: exactly one of a git ref or a commit sha."""
+    """One named pin of a module: exactly one of a git ref or a commit sha.
+
+    ``nested`` controls whether sync handles the nested content of the
+    checkout for this pin: git submodules and a Foxy project declared
+    inside it. It defaults to True and is written only when False.
+    """
 
     ref: str | None = None
     sha: str | None = None
+    nested: bool = True
 
 
 @dataclass(frozen=True)
@@ -121,7 +127,12 @@ def _parse_refs(name: str, raw: object, path: Path) -> dict[str, Ref]:
                 f"{path}: module {name!r}: ref {ref_name!r} must set exactly"
                 " one of 'ref' or 'sha'"
             )
-        refs[ref_name] = Ref(ref=ref, sha=sha)
+        nested = entry.get("nested", True)
+        if not isinstance(nested, bool):
+            raise ModuleConfigError(
+                f"{path}: module {name!r}: ref {ref_name!r}: 'nested' must be a boolean"
+            )
+        refs[ref_name] = Ref(ref=ref, sha=sha, nested=nested)
     if not refs:
         raise ModuleConfigError(
             f"{path}: module {name!r} must declare at least one ref"

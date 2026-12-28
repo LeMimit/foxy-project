@@ -6,10 +6,6 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import stat
-
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import NoReturn
@@ -31,38 +27,32 @@ from foxy_project.modules.lock import write_lock
 from foxy_project.modules.workspace import WorkspaceError
 from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_ignored
+from foxy_project.modules.workspace import has_tracked_changes
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
 from foxy_project.modules.workspace import is_tracked
 from foxy_project.modules.workspace import materialize_checkout
+from foxy_project.modules.workspace import migrate_cache
 from foxy_project.modules.workspace import remove_ignored
+from foxy_project.modules.workspace import remove_tree
 from foxy_project.modules.workspace import resolve_ref
+from foxy_project.modules.workspace import sync_nested
+from foxy_project.modules.workspace import sync_submodules
+from foxy_project.modules.workspace import verify_nested
+from foxy_project.modules.workspace import verify_submodules
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from collections.abc import Mapping
     from collections.abc import Sequence
 
 
-def _clear_readonly(
-    func: Callable[[str], object], path: str, err: BaseException
-) -> None:
-    """shutil.rmtree onexc handler: clear the read-only bit and retry.
-
-    Git marks loose objects read-only on Windows, which makes plain removal
-    fail with an access error.
-    """
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
-
-
 def _remove_tree(path: Path) -> None:
-    """Delete the directory tree at ``path``, clearing Windows read-only bits."""
+    """Delete the directory tree at ``path``; a workspace error becomes a CLI error."""
     try:
-        shutil.rmtree(path, onexc=_clear_readonly)
-    except OSError as error:
-        raise click.ClickException(f"could not delete {path}: {error}") from error
+        remove_tree(path)
+    except WorkspaceError as error:
+        raise click.ClickException(str(error)) from error
 
 
 def _project_root() -> Path:
@@ -190,6 +180,7 @@ def _add_module(
     module_path: str | None,
     module_pairs: Sequence[str],
     pyproject: bool,
+    nested: bool | None,
 ) -> None:
     """Add or update one module ref, then its lock entry and the group mappings."""
     if group is not None:
@@ -245,7 +236,7 @@ def _add_module(
         config_writing.restore(lock_file, lock_snapshot)
         raise click.ClickException(message)
 
-    pin = Ref(ref=ref) if ref is not None else Ref(sha=sha)
+    pin = _resolve_pin(ref, sha, nested, module, ref_name)
     try:
         if module is None:
             config_writing.write_entry(
@@ -296,6 +287,25 @@ def _add_module(
     shas[(name, ref_name)] = locked_sha
     write_lock(Lock(shas), root)
     click.echo(f"locked {name}.{ref_name} at {locked_sha}")
+
+
+def _resolve_pin(
+    ref: str | None,
+    sha: str | None,
+    nested: bool | None,
+    module: Module | None,
+    ref_name: str,
+) -> Ref:
+    """The pin of one ref: the given flag wins, else the stored value, else True."""
+    if nested is None:
+        if module is not None and ref_name in module.refs:
+            nested = module.refs[ref_name].nested
+        else:
+            nested = True
+    if ref is not None:
+        return Ref(ref=ref, nested=nested)
+    assert sha is not None  # exactly one of --ref/--sha was checked above
+    return Ref(sha=sha, nested=nested)
 
 
 def _auto_add_to_groups(
@@ -452,9 +462,15 @@ def _remove_module(
         except WorkspaceError:
             dirty = False  # not a git checkout: nothing to protect
         if dirty and not force:
+            if has_tracked_changes(checkout):
+                raise click.ClickException(
+                    f"refusing to delete the dirty checkout {checkout};"
+                    " commit or stash the changes, or re-run with --force"
+                )
             raise click.ClickException(
-                f"refusing to delete the dirty checkout {checkout};"
-                " commit or stash the changes, or re-run with --force"
+                f"refusing to delete the dirty checkout {checkout}; it holds"
+                " untracked content or uncommitted work in a submodule."
+                " Re-run with --force to delete it anyway."
             )
     try:
         config_writing.remove_module(root, name, use_tool_name=use_tool_name)
@@ -474,10 +490,16 @@ def _remove_module(
         if checkout.exists():
             _remove_tree(checkout)
             click.echo(f"deleted checkout {_display_path(root, checkout)}")
-        cache = cache_path(root, name)
+        cache = cache_path(root, checkout)
         if cache.exists():
             _remove_tree(cache)
             click.echo(f"deleted cache {_display_path(root, cache)}")
+        # the path prefix holds every nested cache key, e.g.
+        # cache/vendor/shared.git and cache/vendor/shared/vendor/deep.git
+        prefix = cache.with_name(cache.name.removesuffix(".git"))
+        if prefix.is_dir():
+            _remove_tree(prefix)
+            click.echo(f"deleted nested caches under {_display_path(root, prefix)}")
         try:
             remove_ignored(root, checkout)
         except WorkspaceError as error:
@@ -522,6 +544,14 @@ def module() -> None:
     help="Write [tool.foxy-project.modules.NAME] in pyproject.toml instead of"
     " [modules.NAME] in foxy-project.toml.",
 )
+@click.option(
+    "--nested/--no-nested",
+    "nested",
+    default=None,
+    help="Set the nested flag of the ref pin: whether sync handles git"
+    " submodules and a nested Foxy project inside the checkout. A new ref"
+    " defaults to true; re-adding without the flag keeps the stored value.",
+)
 def add(
     name: str,
     group: str | None,
@@ -532,18 +562,20 @@ def add(
     module_path: str | None,
     module_pairs: Sequence[str],
     pyproject: bool,
+    nested: bool | None,
 ) -> None:
     """
     Add or update a module ref, or add a group with the group form.
 
     Module form: NAME --name REFNAME (--ref REF | --sha SHA) [--url URL]
-    [--path PATH] [--pyproject]. --url and --path are required when the
-    module is new and must match the declaration when given for an existing
-    module. Re-adding an existing ref name updates its pin in place. The
-    module is added to every existing group with the new ref; the first add
-    creates the 'default' group and sets default-group. add never syncs: it
-    writes the config, resolves the lock entry, and stops. On any failure
-    the config file and foxy-project.lock are restored byte-identical.
+    [--path PATH] [--pyproject] [--nested | --no-nested]. --url and --path
+    are required when the module is new and must match the declaration when
+    given for an existing module. Re-adding an existing ref name updates its
+    pin in place. The module is added to every existing group with the new
+    ref; the first add creates the 'default' group and sets default-group.
+    add never syncs: it writes the config, resolves the lock entry, and
+    stops. On any failure the config file and foxy-project.lock are restored
+    byte-identical.
 
     Group form: add group GROUP --module NAME=REF [--module ...] creates or
     replaces one group mapping; the mapping must name every declared module.
@@ -570,6 +602,7 @@ def add(
         module_path=module_path,
         module_pairs=module_pairs,
         pyproject=pyproject,
+        nested=nested,
     )
 
 
@@ -653,9 +686,9 @@ def edit_group(group: str, module_pairs: Sequence[str], set_default: bool) -> No
     "--delete-checkout",
     is_flag=True,
     default=False,
-    help="Also remove the checkout directory, the module's bare cache under"
-    " .git/foxy-project/cache/, and its .gitignore line. Refuses a dirty"
-    " checkout unless --force.",
+    help="Also remove the checkout directory, the module's bare cache at its"
+    " path key, every nested cache under that path, and its .gitignore line."
+    " Refuses a dirty checkout unless --force.",
 )
 @click.option(
     "--force",
@@ -675,9 +708,10 @@ def remove(
     Remove a module, one of its refs, or a group.
 
     Module form: remove NAME drops the module from every group and removes
-    its lock entries; the checkout and its bare cache stay unless
+    its lock entries; the checkout and its bare caches stay unless
     --delete-checkout, which removes the checkout directory, the module's
-    cache, and the .gitignore line, refusing a dirty checkout unless --force.
+    cache and every nested cache under its path prefix, and the .gitignore
+    line, refusing a dirty checkout unless --force.
 
     Ref form: remove NAME --name REF deletes one ref and its lock entries;
     it refuses while any group still names the ref, unless --force rewrites
@@ -766,6 +800,12 @@ def sync(group: str | None) -> None:
     state first, then materializes. Never re-resolves refs: each module is
     fetched and checked out at the locked sha of the ref the group selects,
     refusing a dirty checkout. Module paths are appended to .gitignore.
+
+    A ref whose nested flag is set also syncs its nested content: the git
+    submodules of the checkout, and the Foxy project it declares inside itself
+    when it has one. Nested sync uses the nested configuration and its
+    committed lock and default-group, never resolving refs. A nested failure
+    folds into the module's error entry; the remaining modules still sync.
     """
     root = _project_root()
     config = _load_config()
@@ -808,12 +848,15 @@ def sync(group: str | None) -> None:
     for module in config.modules.values():
         ref_name = mapping[module.name]
         sha = current.shas[(module.name, ref_name)]
+        cache = cache_path(root, module.path)
         try:
-            materialize_checkout(
-                module.url, sha, module.path, cache_path(root, module.name)
-            )
+            migrate_cache(root, module.name, cache, module.path)
+            materialize_checkout(module.url, sha, module.path, cache)
             ensure_ignored(root, module.path)
-        except WorkspaceError as error:
+            if module.refs[ref_name].nested:
+                sync_submodules(module.path)
+                sync_nested(root, module.path)
+        except (ModuleConfigError, WorkspaceError) as error:
             errors.append(f"{module.name}: {error}")
         else:
             click.echo(f"synced {module.name} ({ref_name})")
@@ -870,7 +913,7 @@ def _verify_checkout(
             f" expects {locked_sha} for ref {ref_name!r};"
             " run foxy-project module sync"
         )
-    if is_dirty(module.path):
+    if has_tracked_changes(module.path):
         click.echo(f"warning: the checkout {display} has uncommitted changes", err=True)
     try:
         tracked = is_tracked(root, module.path)
@@ -905,9 +948,14 @@ def check(do_sync: bool) -> None:
     For each module, the checkout exists, HEAD equals the locked sha of
     the ref the selected group uses, and the path is not tracked by the
     parent git repository. Unused refs are not checked. Any failure exits
-    1; dirty working trees are warnings only. --sync materializes missing
-    and drifted checkouts from the selection and never rewrites the lock
-    file.
+    1; dirty working trees are warnings only.
+
+    A ref whose nested flag is set is verified deeper too: every submodule
+    of the checkout is initialized and sits on the gitlink recorded in its
+    commit, and every checkout of the Foxy project it declares inside itself
+    exists at the sha its committed lock pins. --sync materializes missing
+    and drifted checkouts, submodules included, through the same recursion,
+    and never rewrites the lock file.
     """
     root = _project_root()
     config = _load_config()
@@ -935,16 +983,30 @@ def check(do_sync: bool) -> None:
                 f" {ref_name!r}; run foxy-project module lock"
             )
             continue
-        if do_sync and _needs_sync(module, locked_sha):
-            try:
-                materialize_checkout(
-                    module.url, locked_sha, module.path, cache_path(root, module.name)
-                )
-                ensure_ignored(root, module.path)
-            except WorkspaceError as error:
-                problems.append(f"{module.name}: {error}")
-                continue
+        if do_sync:
+            if _needs_sync(module, locked_sha):
+                try:
+                    materialize_checkout(
+                        module.url,
+                        locked_sha,
+                        module.path,
+                        cache_path(root, module.path),
+                    )
+                    ensure_ignored(root, module.path)
+                except WorkspaceError as error:
+                    problems.append(f"{module.name}: {error}")
+                    continue
+            if module.refs[ref_name].nested:
+                try:
+                    sync_submodules(module.path)
+                    sync_nested(root, module.path)
+                except (ModuleConfigError, WorkspaceError) as error:
+                    problems.append(f"{module.name}: {error}")
+                    continue
         problems.extend(_verify_checkout(root, module, ref_name, locked_sha))
+        if module.refs[ref_name].nested and module.path.exists():
+            problems.extend(verify_submodules(module.path))
+            problems.extend(verify_nested(module.path))
     if problems:
         for problem in problems:
             click.echo(problem, err=True)
