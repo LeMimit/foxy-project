@@ -34,6 +34,7 @@ from foxy_project.config.pyproject_reading import FOXY_PROJECT_TOML
 from foxy_project.config.pyproject_reading import PYPROJECT
 from foxy_project.config.pyproject_reading import TOOL_NAME_TOML
 from foxy_project.modules.config import Ref
+from foxy_project.modules.config import RefFilter
 
 
 if TYPE_CHECKING:
@@ -117,9 +118,27 @@ def _ensure_sub_table(parent: dict[str, object], key: str) -> dict[str, object]:
     return value
 
 
+def _filter_item(ref_filter: RefFilter) -> tomlkit.items.InlineTable:
+    """The inline table of one ref filter: exactly one of include or exclude."""
+    item = tomlkit.inline_table()
+    if ref_filter.include is not None:
+        if ref_filter.exclude is not None:
+            raise ConfigWritingError(
+                "a ref filter must set exactly one of 'include' or 'exclude', not both"
+            )
+        item["include"] = list(ref_filter.include)
+        return item
+    if ref_filter.exclude is None:
+        raise ConfigWritingError(
+            "a ref filter must set exactly one of 'include' or 'exclude'"
+        )
+    item["exclude"] = list(ref_filter.exclude)
+    return item
+
+
 def _pin_item(pin: Ref) -> tomlkit.items.InlineTable:
     """The inline table of one ref pin: exactly one of ref or sha, plus
-    nested only when it is False."""
+    nested only when it is False, and filter only when the pin carries one."""
     if (pin.ref is None) == (pin.sha is None):
         raise ConfigWritingError(
             "a ref pin must set exactly one of 'ref' or 'sha', not both"
@@ -131,6 +150,8 @@ def _pin_item(pin: Ref) -> tomlkit.items.InlineTable:
         item["sha"] = pin.sha
     if not pin.nested:
         item["nested"] = False
+    if pin.filter is not None:
+        item["filter"] = _filter_item(pin.filter)
     return item
 
 

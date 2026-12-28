@@ -74,6 +74,7 @@ Foxy-project works with any git repository, Python or not.
 - [Remove a module](docs/how-to/remove-a-module.md)
 - [Switch module versions](docs/how-to/switch-module-versions.md)
 - [Handle nested modules](docs/how-to/handle-nested-modules.md)
+- [Filter module checkouts](docs/how-to/filter-module-checkouts.md)
 - [Migrate from git submodules](docs/how-to/migrate-from-submodules.md)
 - [Keep an existing changelog](docs/how-to/keep-existing-changelog.md)
 - [Validate a commit message](docs/how-to/validate-commit-messages.md)

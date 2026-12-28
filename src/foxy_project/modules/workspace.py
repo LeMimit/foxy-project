@@ -13,7 +13,11 @@ name-keyed layout to the path key, ``sync_submodules`` initializes and
 updates the git submodules a checkout carries, and ``sync_nested``
 materializes the Foxy project a checkout declares inside itself.
 ``verify_submodules`` and ``verify_nested`` check that nested state
-against the nested lock and the gitlinks recorded in the commit.
+against the nested lock and the gitlinks recorded in the commit, and
+``verify_filter`` checks that the applied sparse patterns match the ref
+filter. A ref filter scopes which nested content those functions handle:
+only the submodule paths and nested modules the worktree keeps land and
+are verified.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import ModulesConfig
+from foxy_project.modules.config import RefFilter
 from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import Lock
@@ -353,7 +358,50 @@ def _submodule_dirty(sub: Path) -> bool:
     return bool(result.stdout.strip())
 
 
-def sync_submodules(checkout: Path) -> None:
+def _path_matches_filter(ref_filter: RefFilter | None, path: str) -> bool:
+    """True when the relative posix path ``path`` matches the entries of
+    ``ref_filter``.
+
+    A path matches when it equals an entry or sits under an entry with a
+    path-segment boundary: ``docs`` matches ``docs/ext`` but not ``docsx``.
+    Both directions share the matching, and without a filter every path
+    matches.
+    """
+    if ref_filter is None:
+        return True
+    entries = (
+        ref_filter.include if ref_filter.include is not None else ref_filter.exclude
+    )
+    if entries is None:
+        return True
+    return any(path == entry or path.startswith(f"{entry}/") for entry in entries)
+
+
+def _nested_selected(ref_filter: RefFilter | None, path: str) -> bool:
+    """True when the worktree at the checkout keeps ``path``, so its nested
+    content syncs and check verifies it.
+
+    The worktree keeps the entries an include filter matches and every path
+    an exclude filter does not match; without a filter it keeps everything.
+    The entry matching rule itself lives in ``_path_matches_filter``.
+    """
+    if ref_filter is None:
+        return True
+    if ref_filter.include is not None:
+        return _path_matches_filter(ref_filter, path)
+    return not _path_matches_filter(ref_filter, path)
+
+
+def _checkout_relative(checkout: Path, path: Path) -> str:
+    """``path`` relative to the checkout root at ``checkout``, posix style.
+
+    Callers run ``_reject_escaping_paths`` first, so the path always
+    resolves inside the checkout.
+    """
+    return path.resolve().relative_to(checkout.resolve()).as_posix()
+
+
+def sync_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> None:
     """
     Initialize and update the git submodules of a module checkout.
 
@@ -362,18 +410,38 @@ def sync_submodules(checkout: Path) -> None:
     and the error names the path; committed-only divergence inside a
     submodule is left to git, which detaches it onto the recorded pointer.
     Otherwise it runs ``git submodule update --init --recursive``.
+
+    ``ref_filter`` selects which submodules sync handles, mirroring the
+    sparse worktree: an include filter keeps the submodule paths it matches,
+    an exclude filter keeps every other path. Sync initializes only the kept
+    paths with ``git submodule update --init --recursive -- <paths>``, a
+    no-op when no path is kept, and the dirty refusal covers the kept
+    submodules only. Excluded submodule paths stay uninitialized. Without a
+    filter every submodule is handled, as before.
     """
     checkout = Path(checkout)
     if not (checkout / ".gitmodules").is_file():
         return
+    selected = [
+        path
+        for path in _gitmodules_paths(checkout)
+        if _nested_selected(ref_filter, path)
+    ]
+    if ref_filter is not None and not selected:
+        return
     for sub in _submodule_dirs(checkout):
+        if not _nested_selected(ref_filter, _checkout_relative(checkout, sub)):
+            continue
         if _submodule_dirty(sub):
             raise WorkspaceError(
                 f"refusing to update the submodules of {checkout}: the"
                 f" submodule {sub} has uncommitted changes; commit or stash"
                 " the changes first"
             )
-    result = _run(["submodule", "update", "--init", "--recursive"], cwd=checkout)
+    args = ["submodule", "update", "--init", "--recursive"]
+    if ref_filter is not None:
+        args += ["--", *selected]
+    result = _run(args, cwd=checkout)
     _check(result, f"could not update the submodules of {checkout}")
 
 
@@ -432,7 +500,10 @@ def _reject_escaping_paths(checkout: Path, config: ModulesConfig) -> None:
 
 
 def sync_nested(
-    project_root: Path, checkout: Path, chain: tuple[Path, ...] = ()
+    project_root: Path,
+    checkout: Path,
+    chain: tuple[Path, ...] = (),
+    ref_filter: RefFilter | None = None,
 ) -> None:
     """
     Materialize the Foxy project declared inside the checkout at ``checkout``.
@@ -442,9 +513,12 @@ def sync_nested(
     shas; refs are never re-resolved. Each nested module materializes through
     the same cache-first worktree mechanism, keyed under ``project_root``, and
     a nested module whose ref carries nested syncs its own submodules and
-    nested Foxy project in turn. ``chain`` tracks the resolved nested checkout
-    roots entered so far; a repeated root raises a cycle error naming the
-    cycle. A checkout without a modules section is a no-op.
+    nested Foxy project in turn. ``ref_filter`` selects which nested modules
+    materialize, mirroring the sparse worktree: only the modules whose
+    checkout path the worktree keeps land, and the others stay absent.
+    ``chain`` tracks the resolved nested checkout roots entered so far; a
+    repeated root raises a cycle error naming the cycle. A checkout without
+    a modules section is a no-op.
 
     Raises WorkspaceError on a git or precondition failure and
     ModuleConfigError on an invalid nested configuration.
@@ -460,6 +534,8 @@ def sync_nested(
     _reject_escaping_paths(checkout, config)
     for module in config.modules.values():
         ref_name = config.groups[group][module.name]
+        if not _nested_selected(ref_filter, _checkout_relative(checkout, module.path)):
+            continue
         sha = lock.shas.get((module.name, ref_name))
         if sha is None:
             raise WorkspaceError(
@@ -467,15 +543,20 @@ def sync_nested(
                 f" {ref_name!r} of module {module.name!r}; run foxy-project"
                 " module lock inside the checkout"
             )
+        nested_filter = module.refs[ref_name].filter
         materialize_checkout(
-            module.url, sha, module.path, cache_path(project_root, module.path)
+            module.url,
+            sha,
+            module.path,
+            cache_path(project_root, module.path),
+            nested_filter,
         )
         if module.refs[ref_name].nested:
-            sync_submodules(module.path)
-            sync_nested(project_root, module.path, (*chain, resolved))
+            sync_submodules(module.path, nested_filter)
+            sync_nested(project_root, module.path, (*chain, resolved), nested_filter)
 
 
-def verify_submodules(checkout: Path) -> list[str]:
+def verify_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> list[str]:
     """
     The problems of the git submodules of a checkout against its commit.
 
@@ -484,11 +565,17 @@ def verify_submodules(checkout: Path) -> list[str]:
     gitlink sha recorded in the checkout's commit. An uninitialized submodule
     or one off that gitlink is a problem. A checkout that does not exist or
     carries no ``.gitmodules`` has no problems.
+
+    ``ref_filter`` scopes the verification the same way sync selects: only
+    the submodule paths the worktree keeps are checked, and an uninitialized
+    excluded submodule is not a problem.
     """
     if not checkout.exists():
         return []
     problems: list[str] = []
     for path in _gitmodules_paths(checkout):
+        if not _nested_selected(ref_filter, path):
+            continue
         sub = checkout / path
         if not (sub / ".git").exists():
             problems.append(
@@ -517,7 +604,11 @@ def verify_submodules(checkout: Path) -> list[str]:
     return problems
 
 
-def verify_nested(checkout: Path, chain: tuple[Path, ...] = ()) -> list[str]:
+def verify_nested(
+    checkout: Path,
+    chain: tuple[Path, ...] = (),
+    ref_filter: RefFilter | None = None,
+) -> list[str]:
     """
     The problems of the Foxy project declared inside the checkout at
     ``checkout``.
@@ -525,7 +616,11 @@ def verify_nested(checkout: Path, chain: tuple[Path, ...] = ()) -> list[str]:
     Each module checkout of the nested default group must exist and its HEAD
     must equal the locked sha of the ref the group selects for it. The
     submodules of every nested checkout are verified too, and a nested
-    checkout whose ref carries nested is verified in turn. ``chain`` tracks
+    checkout whose ref carries nested is verified in turn. ``ref_filter``
+    selects which nested modules are verified, mirroring the sparse
+    worktree: only the modules whose checkout path the worktree keeps must
+    exist and align, and an excluded nested module is not a problem. Each
+    kept nested module is verified with its own ref filter. ``chain`` tracks
     the resolved nested checkout roots entered so far; a repeated root is a
     cycle problem naming the cycle. A checkout without a modules section has
     no problems.
@@ -548,6 +643,8 @@ def verify_nested(checkout: Path, chain: tuple[Path, ...] = ()) -> list[str]:
     problems: list[str] = []
     for module in config.modules.values():
         ref_name = config.groups[group][module.name]
+        if not _nested_selected(ref_filter, _checkout_relative(checkout, module.path)):
+            continue
         locked_sha = lock.shas.get((module.name, ref_name))
         if locked_sha is None:
             problems.append(
@@ -574,8 +671,9 @@ def verify_nested(checkout: Path, chain: tuple[Path, ...] = ()) -> list[str]:
                 " foxy-project module sync"
             )
         if module.refs[ref_name].nested:
-            problems.extend(verify_submodules(module.path))
-            problems.extend(verify_nested(module.path, (*chain, resolved)))
+            own_filter = module.refs[ref_name].filter
+            problems.extend(verify_submodules(module.path, own_filter))
+            problems.extend(verify_nested(module.path, (*chain, resolved), own_filter))
     return problems
 
 
@@ -677,20 +775,159 @@ def _switch_worktree(path: Path, sha: str, cache_dir: Path) -> None:
     _readd_worktree(path, sha, cache_dir)
 
 
-def materialize_checkout(url: str, sha: str, path: Path, cache_dir: Path) -> None:
+def _sparse_patterns(ref_filter: RefFilter | None) -> tuple[str, ...]:
+    """The no-cone sparse patterns of one ref filter, empty without one.
+
+    An include filter anchors every entry with a leading slash. An exclude
+    filter starts from ``/*``, which covers every root entry, then negates
+    each kept entry.
+    """
+    if ref_filter is None:
+        return ()
+    if ref_filter.include is not None:
+        return tuple(f"/{entry}" for entry in ref_filter.include)
+    if ref_filter.exclude is not None:
+        return ("/*", *(f"!/{entry}" for entry in ref_filter.exclude))
+    return ()
+
+
+def _is_sparse_worktree(path: Path) -> bool:
+    """True when the checkout at ``path`` carries sparse patterns.
+
+    ``git sparse-checkout list`` exits 128 with "this worktree is not
+    sparse" on a full checkout. Any other failure is a workspace error.
+    """
+    result = _run(["sparse-checkout", "list"], cwd=path)
+    if result.returncode == 0:
+        return True
+    detail = result.stderr.strip() or result.stdout.strip()
+    if result.returncode == 128 and "not sparse" in detail:
+        return False
+    raise WorkspaceError(
+        f"could not read the sparse state of {path}: {detail}"
+        if detail
+        else f"could not read the sparse state of {path}"
+    )
+
+
+def _verify_filter_entries(
+    cache_dir: Path, sha: str, ref_filter: RefFilter | None
+) -> None:
+    """Every filter entry must exist in the commit tree at ``sha``.
+
+    The check runs against the bare cache before the worktree changes, so a
+    missing entry fails sync with an error naming the entry and leaves the
+    previous patterns in place.
+    """
+    if ref_filter is None:
+        return
+    entries = (
+        ref_filter.include if ref_filter.include is not None else ref_filter.exclude
+    )
+    if entries is None:
+        return
+    for entry in entries:
+        result = _run(["ls-tree", sha, "--", entry], cwd=cache_dir)
+        _check(result, f"could not read the commit tree of {cache_dir}")
+        if not result.stdout.strip():
+            raise WorkspaceError(
+                f"filter entry {entry!r} is not present in commit {sha}"
+            )
+
+
+def apply_ref_filter(path: Path, ref_filter: RefFilter | None) -> None:
+    """Apply the ref filter to the worktree at ``path``, or restore it full.
+
+    A filter runs ``git sparse-checkout init --no-cone`` then ``set`` with
+    the generated patterns. A ref without a filter runs
+    ``git sparse-checkout disable`` when the worktree is sparse, and nothing
+    when it is already full. Idempotent: ``materialize_checkout`` and the
+    ``check --sync`` repair both call it.
+    """
+    patterns = _sparse_patterns(ref_filter)
+    if not patterns:
+        if _is_sparse_worktree(path):
+            result = _run(["sparse-checkout", "disable"], cwd=path)
+            _check(result, f"could not disable the sparse checkout of {path}")
+        return
+    init = _run(["sparse-checkout", "init", "--no-cone"], cwd=path)
+    _check(init, f"could not initialize the sparse checkout of {path}")
+    result = _run(["sparse-checkout", "set", *patterns], cwd=path)
+    _check(result, f"could not set the sparse patterns of {path}")
+
+
+def materialize_checkout(
+    url: str,
+    sha: str,
+    path: Path,
+    cache_dir: Path,
+    ref_filter: RefFilter | None = None,
+) -> None:
     """
     Materialize the checkout of ``sha`` from ``url`` at ``path``, detached.
 
     Idempotent and cache-first: ``ensure_cache`` creates or repairs the bare
     cache, ``ensure_sha`` guarantees the commit is present — no fetch when
     the sha already is, which is what makes group switching offline — then
-    the worktree at ``path`` is switched to the sha. Never moves to a newer
-    commit than the locked sha.
+    the worktree at ``path`` is switched to the sha. ``ref_filter`` verifies
+    its entries at the locked sha, applies the no-cone sparse patterns, or
+    restores a full checkout when the ref carries no filter. Never moves to
+    a newer commit than the locked sha.
     """
     path = Path(path)
     ensure_cache(url, cache_dir)
     ensure_sha(cache_dir, url, sha)
+    _verify_filter_entries(cache_dir, sha, ref_filter)
     _switch_worktree(path, sha, cache_dir)
+    apply_ref_filter(path, ref_filter)
+
+
+def verify_filter(checkout: Path, ref_filter: RefFilter | None) -> list[str]:
+    """
+    The problems of the applied sparse state of the worktree at ``checkout``
+    against its ref filter.
+
+    ``git sparse-checkout list`` must report exactly the patterns the
+    filter generates, and a ref without a filter must leave the worktree
+    non-sparse. A drifted worktree is a problem naming the checkout and
+    pointing to ``foxy-project module sync``. A checkout that does not
+    exist has no problems.
+    """
+    if not checkout.exists():
+        return []
+    expected = _sparse_patterns(ref_filter)
+    try:
+        if not _is_sparse_worktree(checkout):
+            if not expected:
+                return []
+            return [
+                (
+                    f"the checkout {checkout} is a full checkout; its ref filter"
+                    f" expects {', '.join(expected)}; run foxy-project module sync"
+                )
+            ]
+        result = _run(["sparse-checkout", "list"], cwd=checkout)
+        _check(result, f"could not read the sparse patterns of {checkout}")
+    except WorkspaceError as error:
+        return [str(error)]
+    applied = tuple(result.stdout.splitlines())
+    if applied == expected:
+        return []
+    if not expected:
+        return [
+            (
+                f"the checkout {checkout} carries the sparse patterns"
+                f" {', '.join(applied)}; its ref carries no filter; run"
+                " foxy-project module sync"
+            )
+        ]
+    return [
+        (
+            f"the checkout {checkout} carries the sparse patterns"
+            f" {', '.join(applied)}; its ref filter expects"
+            f" {', '.join(expected)}; run foxy-project module sync"
+        )
+    ]
 
 
 def is_tracked(project_root: Path, path: Path) -> bool:

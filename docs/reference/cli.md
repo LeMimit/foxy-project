@@ -101,7 +101,7 @@ Manages vendored git modules declared in the project configuration. The group ha
 | `add` | Adds or updates a module ref, or a group with `add group GROUP`. |
 | `check` | Verifies the selected group against the lock file. Exits with code 1 on any failure. |
 | `edit` | Edits group mappings with `edit group GROUP`, or the default group with `--default`. |
-| `list` | Shows each module ref, or every group mapping with `--groups`. |
+| `list` | Shows each module ref, or every group mapping with `--groups`. `--filters` prints one line per filtered ref. |
 | `lock` | Resolves the configured refs into `foxy-project.lock`. |
 | `remove` | Removes a module, one of its refs, or a group with `remove group GROUP`. |
 | `sync` | Materializes the checkouts for the selected or named group. |

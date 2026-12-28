@@ -18,6 +18,10 @@ Each module declares named refs in the configuration. A ref holds one pin: a git
 
 Each module gets one bare repository cache under `.git/foxy-project/cache/`. Every checkout is a git worktree of that cache. Worktrees share one object database, so adding a second ref of the same module costs little, and switching a group reuses the objects already fetched.
 
+### Partial checkouts
+
+A ref pin can carry a `filter` table: `include` lists the paths the worktree keeps, `exclude` lists the paths it leaves out. `sync` applies the filter with git sparse-checkout in no-cone mode, so a library's docs can land without its source tree. The cache stays a full bare repository and only the worktree shrinks. The filter also selects nested content: only the submodules and nested modules the worktree keeps sync. `check` verifies that the applied patterns match the configuration, and `list --filters` shows every filter.
+
 ### The lock file
 
 `foxy-project.lock` resolves every ref pin to a commit sha and is committed with the project. `lock` re-resolves the names through `git ls-remote`. `sync` never re-resolves. It checks out the locked sha. Two projects on the same commit of a module therefore agree byte for byte.

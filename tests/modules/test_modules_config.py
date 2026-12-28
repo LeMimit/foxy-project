@@ -14,6 +14,7 @@ from foxy_project.modules.config import Module
 from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import ModulesConfig
 from foxy_project.modules.config import Ref
+from foxy_project.modules.config import RefFilter
 from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import Lock
@@ -282,6 +283,131 @@ def test_non_boolean_nested_is_an_error_naming_module_and_ref(
     assert "module 'shared'" in message
     assert "ref 'v1'" in message
     assert "'nested'" in message
+
+
+def _write_pin(tmp_path: Path, pin_toml: str) -> None:
+    """One ref pin of module ``shared`` carrying ``pin_toml`` as its body."""
+    (tmp_path / "foxy-project.toml").write_text(
+        "[modules.shared]\n"
+        'url = "https://example.com/shared.git"\n'
+        'path = "vendor/shared"\n'
+        f"refs = {{ v1 = {{ {pin_toml} }} }}\n",
+        encoding="utf-8",
+    )
+
+
+def test_filter_defaults_to_none(tmp_path: Path) -> None:
+    _write_pin(tmp_path, 'ref = "v1"')
+    assert read_modules(tmp_path).modules["shared"].refs["v1"].filter is None
+
+
+@pytest.mark.parametrize(
+    "table,expected",
+    [
+        (
+            '{ include = ["docs", "README.md"] }',
+            RefFilter(include=("docs", "README.md")),
+        ),
+        ('{ exclude = ["tests"] }', RefFilter(exclude=("tests",))),
+    ],
+)
+def test_filter_include_or_exclude_parses(
+    tmp_path: Path, table: str, expected: RefFilter
+) -> None:
+    _write_pin(tmp_path, f'ref = "v1", filter = {table}')
+    assert read_modules(tmp_path).modules["shared"].refs["v1"].filter == expected
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '{ include = ["docs"], exclude = ["tests"] }',  # both directions
+        "{}",  # neither direction
+        "{ include = [] }",  # empty array
+        "{ exclude = [] }",  # empty array
+        "{ include = [1] }",  # non-string entry
+        '{ include = ["ok", ""] }',  # empty entry
+        '{ include = "docs" }',  # not an array
+        '{ include = ["/docs"] }',  # leading slash
+        '{ include = ["C:/docs"] }',  # drive letter
+        '{ include = ["../docs"] }',  # .. segment
+        '{ exclude = ["docs/../etc"] }',  # .. segment
+        '{ include = ["docs"], extra = true }',  # unknown key
+        '"docs"',  # not a table
+    ],
+)
+def test_invalid_filter_tables_are_errors_naming_module_and_ref(
+    tmp_path: Path, table: str
+) -> None:
+    _write_pin(tmp_path, f'ref = "v1", filter = {table}')
+    with pytest.raises(ModuleConfigError) as exc_info:
+        read_modules(tmp_path)
+    message = str(exc_info.value)
+    assert "module 'shared'" in message
+    assert "ref 'v1'" in message
+
+
+def test_filter_entries_strip_leading_dot_slash_and_trailing_slash(
+    tmp_path: Path,
+) -> None:
+    _write_pin(
+        tmp_path,
+        'ref = "v1", filter = { include = ["./docs/", "./README.md", "src/lib/"] }',
+    )
+    assert read_modules(tmp_path).modules["shared"].refs["v1"].filter == RefFilter(
+        include=("docs", "README.md", "src/lib")
+    )
+
+
+def test_writer_round_trip_keeps_the_filter_and_drops_the_absent_one(
+    tmp_path: Path,
+) -> None:
+    config_writing.write_entry(
+        tmp_path,
+        "shared",
+        config_writing.ModuleEntry(
+            url="https://example.com/shared.git",
+            path="vendor/shared",
+            refs={
+                "filtered": Ref(
+                    ref="v1", filter=RefFilter(include=("docs", "README.md"))
+                ),
+                "plain": Ref(sha="65c1c1f"),
+            },
+        ),
+        use_tool_name=False,
+    )
+    data = load_toml((tmp_path / "foxy-project.toml").read_text(encoding="utf-8"))
+    refs = data["modules"]["shared"]["refs"]
+    assert refs["filtered"] == {
+        "ref": "v1",
+        "filter": {"include": ["docs", "README.md"]},
+    }
+    assert refs["plain"] == {"sha": "65c1c1f"}
+    config = read_modules(tmp_path)
+    assert config.modules["shared"].refs["filtered"].filter == RefFilter(
+        include=("docs", "README.md")
+    )
+    assert config.modules["shared"].refs["plain"].filter is None
+
+
+def test_writer_refuses_a_filter_with_both_directions(tmp_path: Path) -> None:
+    with pytest.raises(config_writing.ConfigWritingError, match="exactly one"):
+        config_writing.write_entry(
+            tmp_path,
+            "shared",
+            config_writing.ModuleEntry(
+                url="https://example.com/shared.git",
+                path="vendor/shared",
+                refs={
+                    "bad": Ref(
+                        ref="v1",
+                        filter=RefFilter(include=("docs",), exclude=("tests",)),
+                    )
+                },
+            ),
+            use_tool_name=False,
+        )
 
 
 def test_writer_round_trip_keeps_false_and_drops_the_default(tmp_path: Path) -> None:
