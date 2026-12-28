@@ -2,7 +2,14 @@
 
 set positional-arguments
 
+# Install dependencies and git hooks. Needs uv and pre-commit on PATH.
+[script('bash')]
 install:
+	set -euo pipefail
+	if ! command -v pre-commit > /dev/null 2>&1; then
+		echo "pre-commit not found on PATH. Install it with: uv tool install pre-commit" >&2
+		exit 1
+	fi
 	uv sync --all-extras
 	pre-commit install
 
@@ -23,12 +30,12 @@ lint *FILES:
 		tree=$(git write-tree) || exit 1
 		trap 'git read-tree "$tree" 2>/dev/null; exit 130' INT TERM
 		git add -A
-		SKIP=no-commit-to-branch uv run pre-commit run --all-files
+		SKIP=no-commit-to-branch pre-commit run --all-files
 		rc=$?
 		git read-tree "$tree"
 		exit "$rc"
 	fi
-	SKIP=no-commit-to-branch uv run pre-commit run --files "$@"
+	SKIP=no-commit-to-branch pre-commit run --files "$@"
 
 build:
 	uv build

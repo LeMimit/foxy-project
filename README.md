@@ -92,7 +92,7 @@ Foxy-project works with any git repository, Python or not.
 
 ## Development
 
-Install [`uv`](https://astral.sh/uv/) and use the provided justfile:
+Install [`uv`](https://astral.sh/uv/) and [`pre-commit`](https://pre-commit.com/) on your PATH, for example with `uv tool install pre-commit`, then use the provided justfile:
 
 ```console
 just install                                 # install all dependencies

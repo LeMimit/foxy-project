@@ -72,19 +72,7 @@ test = [
     "pytest>=7.2.2",
     "pytest-randomly>=3.12.0",
 ]
-lint = [
-    "ruff>=0.1.11",
-    "ty>=1.0.0",
-]
-tools = [
-    "pre-commit>=3.2.2",
-]
 
 [tool.ty]
 [tool.ty.environment]
 python-version = "3.14"
-
-[dependency-groups]
-dev = [
-    "ty>=1.0.0",
-]
