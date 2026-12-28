@@ -10,6 +10,8 @@ repos:
       - id: check-yaml
       # Attempts to load all xml files to verify syntax.
       - id: check-xml
+      # Attempts to load all TOML files to verify syntax.
+      - id: check-toml
       # Protect specific branches from direct checkins. ['master', 'main']
       - id: no-commit-to-branch
       # Makes sure files end in a newline and only a newline.
@@ -20,6 +22,8 @@ repos:
       - id: name-tests-test
         args: ["--django"]
       - id: requirements-txt-fixer
+      # Prevent giant files from being committed - (default=500kB)
+      - id: check-added-large-files
 
   - repo: https://github.com/pre-commit/pre-commit
     rev: v4.7.0
@@ -28,9 +32,17 @@ repos:
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     # Ruff version.
-    rev: v0.17.6
+    rev: v0.17.8
     hooks:
       # Run the linter.
       - id: ruff-check
+        args: [ --fix ]
       # Run the formatter.
       - id: ruff-format
+
+  - repo: https://github.com/astral-sh/ty-pre-commit
+    # ty version.
+    rev: v1.5.0
+    hooks:
+      - id: ty
+        args: [ --fix ]

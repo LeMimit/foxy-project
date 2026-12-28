@@ -66,7 +66,7 @@ def test_markdown_presenter_custom_template_changelog_with_features(
 ):
     # scope in bold
     markdown_presenter = MarkdownPresenter(
-        "tests/custom_template/custom_template.jinja2"
+        "tests/fixtures/custom_template/custom_template.jinja2"
     )
     changelog.add_release("Unreleased", "HEAD", date(2020, 1, 1), None)
     changelog.add_note("", "feat", "description")
@@ -98,7 +98,7 @@ def test_markdown_presenter_changelog_with_fixes(changelog, markdown_presenter):
 def test_markdown_presenter_changelog_custom_template_with_fixes(changelog):
     # scope in bold
     markdown_presenter = MarkdownPresenter(
-        "tests/custom_template/custom_template.jinja2"
+        "tests/fixtures/custom_template/custom_template.jinja2"
     )
     changelog.add_release("Unreleased", "HEAD", date(2020, 1, 1), None)
     changelog.add_note("", "fix", "description")

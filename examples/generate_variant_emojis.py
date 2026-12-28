@@ -29,7 +29,7 @@ print(f"Loaded variant emojis: {list(config.variant_emojis.keys())}")
 from foxy_project.changelog.domain_model import Changelog
 
 
-changelog = Changelog(config.title)
+changelog = Changelog(config.title or "Changelog")
 changelog.add_release("1.0.0", "v1.0.0", date(2024, 1, 15), "abc123")
 
 # Add notes for each variant
