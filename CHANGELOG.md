@@ -3,6 +3,21 @@
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
 
+## 2.9.0
+
+> `2026-12-28`
+
+### New features 🚀
+
+* **module**: make possible to filter files into modules ([#96](https://github.com/LeMimit/foxy-project/issues/96))
+* **module**: add support for nested modules ([#95](https://github.com/LeMimit/foxy-project/issues/95))
+
+### Tools 🧰
+
+* **just**: add lint and test commands ([#94](https://github.com/LeMimit/foxy-project/issues/94))
+
+Full set of changes: [`2.8.0...2.9.0`](https://github.com/LeMimit/foxy-project/compare/2.8.0...2.9.0)
+
 ## 2.8.0
 
 > `2026-12-27`
