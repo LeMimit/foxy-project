@@ -19,6 +19,7 @@ from foxy_project.__main__ import cli as main
 from foxy_project.modules import workspace
 from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import Ref
+from foxy_project.modules.config import RefFilter
 from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import Lock
@@ -37,6 +38,7 @@ from foxy_project.modules.workspace import resolve_ref
 from foxy_project.modules.workspace import sync_nested
 from foxy_project.modules.workspace import sync_submodules
 from foxy_project.modules.workspace import verify_nested
+from foxy_project.modules.workspace import verify_submodules
 
 
 def _git(args: list[str], cwd: Path) -> str:
@@ -532,6 +534,9 @@ type RefPin = tuple[str, str]
 # A module declaration: (url, path, refs by name).
 type ModuleSpec = tuple[str, str, dict[str, RefPin]]
 
+# A (module name, ref name) pair to the filter table of that pin.
+type ModuleFilters = dict[tuple[str, str], RefFilter]
+
 
 def _write_modules_config(
     root: Path,
@@ -539,6 +544,7 @@ def _write_modules_config(
     *,
     groups: dict[str, dict[str, str]] | None = None,
     default_group: str | None = None,
+    filters: ModuleFilters | None = None,
 ) -> None:
     """Write a pyproject.toml with [tool.foxy-project] modules, groups, default-group."""
     lines = ["[tool.foxy-project]"]
@@ -551,7 +557,17 @@ def _write_modules_config(
         lines.append(f'path = "{path}"')
         lines.append(f"\n[tool.foxy-project.modules.{name}.refs]")
         for ref_name, (kind, value) in refs.items():
-            lines.append(f'{ref_name} = {{ {kind} = "{value}" }}')
+            pin = f'{ref_name} = {{ {kind} = "{value}"'
+            ref_filter = filters.get((name, ref_name)) if filters is not None else None
+            if ref_filter is not None:
+                if ref_filter.include is not None:
+                    direction, entries = "include", ref_filter.include
+                else:
+                    direction, entries = "exclude", ref_filter.exclude
+                assert entries is not None
+                quoted = ", ".join(f'"{entry}"' for entry in entries)
+                pin += f", filter = {{ {direction} = [{quoted}] }}"
+            lines.append(f"{pin} }}")
     if groups:
         lines.append("\n[tool.foxy-project.groups]")
         for group, mapping in groups.items():
@@ -875,6 +891,233 @@ def test_new_ref_of_an_existing_module_defaults_to_nested_true(
         "nested": False,
     }
     assert _written_ref(project, "shared", "v2") == {"ref": "v0.2.0"}
+
+
+def _add_shared(runner: CliRunner, bare: Path, *extra: str):
+    """Add module shared at ref v1.0.0 with the extra flags, and return the result."""
+    return runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v1.0.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            *extra,
+        ],
+    )
+
+
+def test_add_filter_include_writes_both_entries(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = _add_shared(
+        runner, bare, "--filter-include", "docs", "--filter-include", "README.md"
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v1.0.0",
+        "filter": {"include": ["docs", "README.md"]},
+    }
+    pin = read_modules(project).modules["shared"].refs["v1"]
+    assert pin.filter == RefFilter(include=("docs", "README.md"))
+
+
+def test_add_filter_exclude_writes_the_exclude_key(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = _add_shared(runner, bare, "--filter-exclude", "tests")
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v1.0.0",
+        "filter": {"exclude": ["tests"]},
+    }
+    pin = read_modules(project).modules["shared"].refs["v1"]
+    assert pin.filter == RefFilter(exclude=("tests",))
+
+
+def test_re_add_with_a_direction_flag_replaces_the_stored_filter(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    assert (
+        _add_shared(
+            runner, bare, "--filter-include", "docs", "--filter-include", "README.md"
+        ).exit_code
+        == 0
+    )
+    # re-add the same ref name with the other direction: the set is replaced
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--filter-exclude",
+            "tests",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v0.2.0",
+        "filter": {"exclude": ["tests"]},
+    }
+
+
+def test_re_add_without_a_filter_flag_keeps_the_stored_filter(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    assert _add_shared(runner, bare, "--filter-include", "docs").exit_code == 0
+    # re-add with a new pin and no filter flag: the stored filter stays
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {
+        "ref": "v0.2.0",
+        "filter": {"include": ["docs"]},
+    }
+
+
+def test_add_no_filter_clears_the_stored_filter(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    assert _add_shared(runner, bare, "--filter-include", "docs").exit_code == 0
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--no-filter",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert _written_ref(project, "shared", "v1") == {"ref": "v0.2.0"}
+    assert read_modules(project).modules["shared"].refs["v1"].filter is None
+
+
+def test_add_both_filter_directions_in_one_run_fails(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    assert _add_shared(runner, bare).exit_code == 0
+    config_before = (project / "foxy-project.toml").read_bytes()
+    lock_before = (project / LOCK_FILE).read_bytes()
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--filter-include",
+            "docs",
+            "--filter-exclude",
+            "tests",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "not both" in result.stderr
+    assert (project / "foxy-project.toml").read_bytes() == config_before
+    assert (project / LOCK_FILE).read_bytes() == lock_before
+
+
+def test_add_no_filter_with_a_direction_flag_fails(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    assert _add_shared(runner, bare).exit_code == 0
+    config_before = (project / "foxy-project.toml").read_bytes()
+    result = runner.invoke(
+        main,
+        [
+            "module",
+            "add",
+            "shared",
+            "--name",
+            "v1",
+            "--ref",
+            "v0.2.0",
+            "--url",
+            str(bare),
+            "--path",
+            "vendor/shared",
+            "--no-filter",
+            "--filter-include",
+            "docs",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "--no-filter" in result.stderr
+    assert "--filter-include" in result.stderr
+    assert (project / "foxy-project.toml").read_bytes() == config_before
+
+
+@pytest.mark.parametrize("entry", ["", "/docs", "../docs", "C:/docs"])
+def test_add_filter_entries_reject_invalid_paths(
+    runner: CliRunner, project: Path, remote: dict[str, object], entry: str
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    result = _add_shared(runner, bare, "--filter-include", entry)
+    assert result.exit_code == 1
+    assert "relative path" in result.stderr
+    assert not (project / "foxy-project.toml").exists()
+    assert not (project / LOCK_FILE).exists()
 
 
 def test_add_re_adds_changed_pin_in_place_and_updates_every_group(
@@ -1921,6 +2164,167 @@ def test_sync_without_a_git_dir_errors_with_a_fix_hint(
     assert "git init" in result.stderr
 
 
+@pytest.fixture
+def filter_remote(tmp_path: Path) -> dict[str, object]:
+    """A bare remote with a docs tree, source, tests, and a root README."""
+    work = tmp_path / "filter_work"
+    work.mkdir()
+    _git(["init", "-q"], work)
+    _git(["config", "user.name", "John Doe"], work)
+    _git(["config", "user.email", "john.doe@email"], work)
+    _git(["config", "commit.gpgsign", "false"], work)
+    for path in (
+        "docs/guide.md",
+        "docs/ext/deep.md",
+        "src/main.py",
+        "tests/test_filter.py",
+    ):
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(path, encoding="utf-8")
+    (work / "README.md").write_text("readme one", encoding="utf-8")
+    _git(["add", "-A"], work)
+    _git(["commit", "-qm", "feat: first"], work)
+    first = _git(["rev-parse", "HEAD"], work)
+    _git(["tag", "-a", "v1.0.0", "-m", "release one"], work)
+    (work / "README.md").write_text("readme two", encoding="utf-8")
+    (work / "docs" / "guide.md").write_text("docs guide two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: second"], work)
+    second = _git(["rev-parse", "HEAD"], work)
+    _git(["tag", "v0.2.0"], work)
+    bare = tmp_path / "filter_remote.git"
+    _git(["clone", "--bare", "--quiet", str(work), str(bare)], tmp_path)
+    return {"bare": bare, "first": first, "second": second}
+
+
+def _applied_sparse_patterns(checkout: Path) -> tuple[str, ...] | None:
+    """The sparse patterns git reports, None when the worktree is full."""
+    result = subprocess.run(
+        ["git", "sparse-checkout", "list"],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return tuple(result.stdout.splitlines())
+    assert result.returncode == 128
+    assert "not sparse" in result.stderr
+    return None
+
+
+def test_sync_include_filter_lands_only_listed_entries(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+        filters={("shared", "v1"): RefFilter(include=("docs", "README.md"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "shared"
+    assert (checkout / "docs" / "guide.md").is_file()
+    assert (checkout / "docs" / "ext" / "deep.md").is_file()
+    assert (checkout / "README.md").is_file()
+    assert not (checkout / "src").exists()
+    assert not (checkout / "tests").exists()
+    assert _applied_sparse_patterns(checkout) == ("/docs", "/README.md")
+    # a second sync leaves the filtered worktree aligned and clean
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert (checkout / "docs" / "guide.md").is_file()
+    assert not (checkout / "src").exists()
+    assert _git(["status", "--porcelain"], checkout) == ""
+
+
+def test_sync_exclude_filter_lands_everything_except_entries(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+        filters={("shared", "v1"): RefFilter(exclude=("tests", "src"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "shared"
+    assert (checkout / "README.md").is_file()
+    assert (checkout / "docs" / "guide.md").is_file()
+    assert not (checkout / "src").exists()
+    assert not (checkout / "tests").exists()
+    assert _applied_sparse_patterns(checkout) == ("/*", "!/tests", "!/src")
+
+
+def test_sync_missing_filter_entry_fails_and_other_modules_sync(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "bad": (str(bare), "vendor/bad", {"v1": ("ref", "v1.0.0")}),
+            "good": (str(bare), "vendor/good", {"v1": ("ref", "v1.0.0")}),
+        },
+        groups={"release": {"bad": "v1", "good": "v1"}},
+        default_group="release",
+        filters={("bad", "v1"): RefFilter(include=("MISSING.md",))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 1
+    assert "filter entry 'MISSING.md'" in result.stderr
+    assert "synced good" in result.output
+    assert (project / "vendor" / "good" / "README.md").is_file()
+    # the missing entry fails before the worktree lands
+    assert not (project / "vendor" / "bad").exists()
+
+
+def test_sync_group_switch_applies_and_restores_the_filter(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
+        default_group="release",
+        filters={("shared", "v1"): RefFilter(include=("docs", "README.md"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    assert runner.invoke(main, ["module", "sync", "release"]).exit_code == 0
+    assert head_sha(checkout) == filter_remote["first"]
+    assert _applied_sparse_patterns(checkout) == ("/docs", "/README.md")
+    assert not (checkout / "src").exists()
+    # the unfiltered group restores the full checkout at the other sha
+    result = runner.invoke(main, ["module", "sync", "dev"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == filter_remote["second"]
+    assert (checkout / "src" / "main.py").is_file()
+    assert (checkout / "tests" / "test_filter.py").is_file()
+    assert _applied_sparse_patterns(checkout) is None
+    assert _git(["status", "--porcelain"], checkout) == ""
+
+
 def test_check_verifies_the_active_selection_only(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:
@@ -2832,3 +3236,580 @@ def test_remove_delete_checkout_removes_the_nested_caches(
         "deleted nested caches under .git/foxy-project/cache/vendor/nested"
         in result.output
     )
+
+
+# Phase 3: the ref filter selects nested content. Local-path submodule
+# clones are unsupported per the git default, so the submodule fixtures
+# hand-declare gitlinks and the tests populate the submodule directories
+# with plain clones, the pattern the nested module tests follow.
+
+
+def test_path_matches_filter_uses_segment_boundaries() -> None:
+    include = RefFilter(include=("docs", "README.md"))
+    assert workspace._path_matches_filter(include, "docs")
+    assert workspace._path_matches_filter(include, "docs/ext/deep.md")
+    assert not workspace._path_matches_filter(include, "docsx")
+    assert workspace._path_matches_filter(include, "README.md")
+    assert not workspace._path_matches_filter(include, "src/main.py")
+    exclude = RefFilter(exclude=("src",))
+    assert workspace._path_matches_filter(exclude, "src")
+    assert workspace._path_matches_filter(exclude, "src/main.py")
+    assert not workspace._path_matches_filter(exclude, "srcx")
+    # without a filter every path matches
+    assert workspace._path_matches_filter(None, "anything")
+
+
+def test_nested_selected_mirrors_the_sparse_worktree() -> None:
+    # an include filter keeps the paths it matches
+    include = RefFilter(include=("docs",))
+    assert workspace._nested_selected(include, "docs")
+    assert workspace._nested_selected(include, "docs/ext/deep.md")
+    assert not workspace._nested_selected(include, "docsx")
+    assert not workspace._nested_selected(include, "src/main.py")
+    # an exclude filter keeps every path it does not match
+    exclude = RefFilter(exclude=("src",))
+    assert workspace._nested_selected(exclude, "src") is False
+    assert workspace._nested_selected(exclude, "src/main.py") is False
+    assert workspace._nested_selected(exclude, "docs/guide.md")
+    # without a filter every path is kept
+    assert workspace._nested_selected(None, "anything")
+
+
+@pytest.fixture
+def filter_submodule_remote(tmp_path: Path) -> dict[str, object]:
+    """
+    A module repo with docs/, src/, a root README, and one submodule under
+    docs/ and one under src/, plus the two leaf repos it vendors.
+
+    Each leaf carries two commits, so a pointer move is observable. The
+    submodule urls are local paths: git blocks local-path submodule clones
+    by default, so the tests never let git clone them.
+    """
+    docs_sub = tmp_path / "docs_sub"
+    _init_repo(docs_sub)
+    (docs_sub / "file.txt").write_text("docs sub one", encoding="utf-8")
+    _git(["add", "file.txt"], docs_sub)
+    _git(["commit", "-qm", "feat: docs sub one"], docs_sub)
+    docs_first = _git(["rev-parse", "HEAD"], docs_sub)
+    (docs_sub / "file.txt").write_text("docs sub two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: docs sub two"], docs_sub)
+    docs_second = _git(["rev-parse", "HEAD"], docs_sub)
+
+    src_sub = tmp_path / "src_sub"
+    _init_repo(src_sub)
+    (src_sub / "file.txt").write_text("src sub one", encoding="utf-8")
+    _git(["add", "file.txt"], src_sub)
+    _git(["commit", "-qm", "feat: src sub one"], src_sub)
+    src_first = _git(["rev-parse", "HEAD"], src_sub)
+    (src_sub / "file.txt").write_text("src sub two", encoding="utf-8")
+    _git(["commit", "-qam", "fix: src sub two"], src_sub)
+    src_second = _git(["rev-parse", "HEAD"], src_sub)
+
+    modrepo = tmp_path / "filter_sub_modrepo"
+    _init_repo(modrepo)
+    for path in ("docs/guide.md", "src/main.py"):
+        target = modrepo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(path, encoding="utf-8")
+    (modrepo / "README.md").write_text("readme", encoding="utf-8")
+    _git(["add", "-A"], modrepo)
+    _git(["commit", "-qm", "feat: first"], modrepo)
+    _add_submodule(modrepo, docs_sub, "docs_sub", "docs/sub", docs_first)
+    _add_submodule(modrepo, src_sub, "src_sub", "src/sub", src_first)
+    return {
+        "modrepo": modrepo,
+        "docs_sub": docs_sub,
+        "src_sub": src_sub,
+        "docs_first": docs_first,
+        "docs_second": docs_second,
+        "src_first": src_first,
+        "src_second": src_second,
+        "sha": _git(["rev-parse", "HEAD"], modrepo),
+    }
+
+
+def _clone_with_submodules(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> tuple[Path, Path, Path]:
+    """Clone the module repo and populate both submodule directories."""
+    modrepo = filter_submodule_remote["modrepo"]
+    docs_sub = filter_submodule_remote["docs_sub"]
+    src_sub = filter_submodule_remote["src_sub"]
+    assert isinstance(modrepo, Path)
+    assert isinstance(docs_sub, Path)
+    assert isinstance(src_sub, Path)
+    checkout = tmp_path / "checkout"
+    _git(["clone", "-q", str(modrepo), str(checkout)], tmp_path)
+    docs_dir = checkout / "docs" / "sub"
+    src_dir = checkout / "src" / "sub"
+    _git(["clone", "-q", str(docs_sub), str(docs_dir)], tmp_path)
+    _git(["clone", "-q", str(src_sub), str(src_dir)], tmp_path)
+    return checkout, docs_dir, src_dir
+
+
+def test_sync_submodules_filter_updates_only_matching_submodule_paths(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    docs_second = filter_submodule_remote["docs_second"]
+    src_second = filter_submodule_remote["src_second"]
+    docs_first = filter_submodule_remote["docs_first"]
+    checkout, docs_dir, src_dir = _clone_with_submodules(
+        tmp_path, filter_submodule_remote
+    )
+    # both submodules sit off their recorded gitlinks
+    _git(["checkout", "-q", "--detach", str(docs_second)], docs_dir)
+    _git(["checkout", "-q", "--detach", str(src_second)], src_dir)
+    sync_submodules(checkout, RefFilter(include=("docs",)))
+    # only the matching submodule moves back onto its gitlink
+    assert head_sha(docs_dir) == docs_first
+    assert head_sha(src_dir) == src_second
+
+
+def test_sync_submodules_exclude_filter_updates_the_non_matching_submodules(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    docs_first = filter_submodule_remote["docs_first"]
+    docs_second = filter_submodule_remote["docs_second"]
+    src_second = filter_submodule_remote["src_second"]
+    checkout, docs_dir, src_dir = _clone_with_submodules(
+        tmp_path, filter_submodule_remote
+    )
+    # both submodules sit off their recorded gitlinks
+    _git(["checkout", "-q", "--detach", str(docs_second)], docs_dir)
+    _git(["checkout", "-q", "--detach", str(src_second)], src_dir)
+    sync_submodules(checkout, RefFilter(exclude=("src",)))
+    # the excluded submodule stays put, the kept one moves back
+    assert head_sha(docs_dir) == docs_first
+    assert head_sha(src_dir) == src_second
+
+
+def test_sync_submodules_filter_scopes_the_dirty_refusal(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    checkout, docs_dir, src_dir = _clone_with_submodules(
+        tmp_path, filter_submodule_remote
+    )
+    # a dirty non-selected submodule does not refuse
+    (src_dir / "local.txt").write_text("uncommitted", encoding="utf-8")
+    sync_submodules(checkout, RefFilter(include=("docs",)))
+    assert (src_dir / "local.txt").is_file()
+    # a dirty selected submodule refuses, naming the path
+    (docs_dir / "local.txt").write_text("uncommitted", encoding="utf-8")
+    with pytest.raises(WorkspaceError) as exc_info:
+        sync_submodules(checkout, RefFilter(include=("docs",)))
+    message = str(exc_info.value)
+    assert str(docs_dir) in message
+    assert "uncommitted changes" in message
+
+
+def test_sync_submodules_filter_with_no_match_leaves_every_submodule_alone(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    docs_second = filter_submodule_remote["docs_second"]
+    src_second = filter_submodule_remote["src_second"]
+    checkout, docs_dir, src_dir = _clone_with_submodules(
+        tmp_path, filter_submodule_remote
+    )
+    _git(["checkout", "-q", "--detach", str(docs_second)], docs_dir)
+    _git(["checkout", "-q", "--detach", str(src_second)], src_dir)
+    sync_submodules(checkout, RefFilter(include=("README.md",)))
+    # no submodule path is kept: both drifted submodules stay put
+    assert head_sha(docs_dir) == docs_second
+    assert head_sha(src_dir) == src_second
+
+
+def test_verify_submodules_filter_ignores_non_matching_submodules(
+    tmp_path: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    modrepo = filter_submodule_remote["modrepo"]
+    assert isinstance(modrepo, Path)
+    checkout = tmp_path / "checkout"
+    _git(["clone", "-q", str(modrepo), str(checkout)], tmp_path)
+    # both submodules are uninitialized: the full verification reports both
+    assert len(verify_submodules(checkout)) == 2
+    # an include filter keeps only the docs path: the kept submodule is a
+    # problem, the excluded one is not
+    problems = verify_submodules(checkout, RefFilter(include=("docs",)))
+    assert len(problems) == 1
+    assert str(checkout / "docs" / "sub") in problems[0]
+    # an exclude filter on src keeps the docs submodule and ignores src
+    problems = verify_submodules(checkout, RefFilter(exclude=("src",)))
+    assert len(problems) == 1
+    assert str(checkout / "docs" / "sub") in problems[0]
+    # a filter keeping no submodule path reports nothing
+    assert verify_submodules(checkout, RefFilter(include=("README.md",))) == []
+
+
+def test_check_filter_scopes_submodule_verification(
+    runner: CliRunner, project: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    """A filtered module checkout carrying two submodules: check verifies
+    the matching submodule only.
+
+    The filter keeps ``.gitmodules`` so the checkout declares its
+    submodules on disk; a configuration the filter excludes reads as absent.
+    The submodule directory is a plain clone: git blocks local-path
+    submodule clones by default, so the test materializes the checkout
+    without the CLI sync and populates the submodule by hand.
+    """
+    modrepo = filter_submodule_remote["modrepo"]
+    docs_sub = filter_submodule_remote["docs_sub"]
+    docs_first = filter_submodule_remote["docs_first"]
+    docs_second = filter_submodule_remote["docs_second"]
+    assert isinstance(modrepo, Path)
+    assert isinstance(docs_sub, Path)
+    sha = str(filter_submodule_remote["sha"])
+    _write_modules_config(
+        project,
+        {"mod": (str(modrepo), "vendor/mod", {"v1": ("sha", sha)})},
+        groups={"release": {"mod": "v1"}},
+        default_group="release",
+        filters={("mod", "v1"): RefFilter(include=("docs", ".gitmodules"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "mod"
+    materialize_checkout(
+        str(modrepo),
+        sha,
+        checkout,
+        cache_path(project, checkout),
+        RefFilter(include=("docs", ".gitmodules")),
+    )
+    docs_dir = checkout / "docs" / "sub"
+    _git(["clone", "-q", str(docs_sub), str(docs_dir)], project)
+    _git(["checkout", "-q", "--detach", str(docs_first)], docs_dir)
+    # the non-matching src submodule stays uninitialized: check passes
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+    # a matching submodule off its gitlink fails check, and --sync repairs it
+    _git(["checkout", "-q", "--detach", str(docs_second)], docs_dir)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(docs_dir) in result.stderr
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(docs_dir) == docs_first
+    # a matching uninitialized submodule is a failure too
+    workspace.remove_tree(docs_dir)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert "not initialized" in result.stderr
+
+
+def test_sync_include_filter_selects_only_matching_submodule_paths(
+    runner: CliRunner, project: Path, filter_submodule_remote: dict[str, object]
+) -> None:
+    """A filtered sync updates only the submodule paths the worktree keeps.
+
+    The docs/ submodule is populated by hand before the sync: git blocks
+    local-path submodule clones by default, so the test materializes the
+    checkout first. If sync passed no paths, git would try to clone the
+    src/ submodule and the sync would fail.
+    """
+    modrepo = filter_submodule_remote["modrepo"]
+    docs_sub = filter_submodule_remote["docs_sub"]
+    docs_first = filter_submodule_remote["docs_first"]
+    assert isinstance(modrepo, Path)
+    assert isinstance(docs_sub, Path)
+    sha = str(filter_submodule_remote["sha"])
+    _write_modules_config(
+        project,
+        {"mod": (str(modrepo), "vendor/mod", {"v1": ("sha", sha)})},
+        groups={"release": {"mod": "v1"}},
+        default_group="release",
+        filters={("mod", "v1"): RefFilter(include=("docs", ".gitmodules"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "mod"
+    materialize_checkout(
+        str(modrepo),
+        sha,
+        checkout,
+        cache_path(project, checkout),
+        RefFilter(include=("docs", ".gitmodules")),
+    )
+    docs_dir = checkout / "docs" / "sub"
+    _git(["clone", "-q", str(docs_sub), str(docs_dir)], project)
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    # the kept submodule moved onto its gitlink, the src one stayed absent
+    assert head_sha(docs_dir) == docs_first
+    assert not (checkout / "src" / "sub" / ".git").exists()
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+
+
+def _build_filtered_nested_world(tmp_path: Path) -> dict[str, object]:
+    """
+    A module repo that is itself a Foxy project: it declares a nested
+    module at docs/dep and one at src/dep, pins both by sha in a committed
+    lock, and selects them through the release default group. The repo also
+    carries docs/ and src/ content for the parent filter to act on.
+    """
+    docs_dep = tmp_path / "docs_dep"
+    _init_repo(docs_dep)
+    (docs_dep / "file.txt").write_text("docs dep", encoding="utf-8")
+    _git(["add", "file.txt"], docs_dep)
+    _git(["commit", "-qm", "feat: docs dep"], docs_dep)
+    docs_first = _git(["rev-parse", "HEAD"], docs_dep)
+
+    src_dep = tmp_path / "src_dep"
+    _init_repo(src_dep)
+    (src_dep / "file.txt").write_text("src dep", encoding="utf-8")
+    _git(["add", "file.txt"], src_dep)
+    _git(["commit", "-qm", "feat: src dep"], src_dep)
+    src_sha = _git(["rev-parse", "HEAD"], src_dep)
+
+    nested = tmp_path / "filtered_nested"
+    _init_repo(nested)
+    (nested / "docs").mkdir()
+    (nested / "docs" / "readme.md").write_text("docs", encoding="utf-8")
+    (nested / "src").mkdir()
+    (nested / "src" / "main.py").write_text("src", encoding="utf-8")
+    (nested / "foxy-project.toml").write_text(
+        'default-group = "release"'
+        "\n"
+        "\n"
+        "[modules.docs_mod]\n"
+        f'url = "{docs_dep.as_posix()}"\n'
+        'path = "docs/dep"\n'
+        "\n"
+        "[modules.docs_mod.refs]\n"
+        f'v1 = {{ sha = "{docs_first}" }}\n'
+        "\n"
+        "[modules.src_mod]\n"
+        f'url = "{src_dep.as_posix()}"\n'
+        'path = "src/dep"\n'
+        "\n"
+        "[modules.src_mod.refs]\n"
+        f'v1 = {{ sha = "{src_sha}" }}\n'
+        "\n"
+        "[groups]\n"
+        'release = { docs_mod = "v1", src_mod = "v1" }\n',
+        encoding="utf-8",
+    )
+    write_lock(
+        Lock(shas={("docs_mod", "v1"): docs_first, ("src_mod", "v1"): src_sha}),
+        nested,
+    )
+    _git(["add", "-A"], nested)
+    _git(["commit", "-qm", "feat: nested foxy project"], nested)
+    return {
+        "nested": nested,
+        "docs_first": docs_first,
+        "src_sha": src_sha,
+        "nested_sha": _git(["rev-parse", "HEAD"], nested),
+    }
+
+
+def test_sync_include_filter_selects_only_matching_nested_modules(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    """An include filter selects the nested modules of a nested Foxy
+    project: only the docs/dep module materializes, and check passes.
+
+    The nested project's root configuration must sit inside the filter: a
+    configuration the filter excludes reads as absent, and nested detection
+    is a no-op.
+    """
+    world = _build_filtered_nested_world(tmp_path / "fixtures")
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+        filters={
+            ("nested", "v1"): RefFilter(
+                include=("docs", "foxy-project.toml", "foxy-project.lock")
+            )
+        },
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "nested"
+    assert head_sha(checkout) == world["nested_sha"]
+    docs_checkout = checkout / "docs" / "dep"
+    assert head_sha(docs_checkout) == world["docs_first"]
+    assert not (checkout / "src" / "dep").exists()
+    assert not (checkout / "src").exists()
+    # check verifies the matching nested module only
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+
+
+def test_sync_exclude_filter_leaves_the_excluded_nested_module_absent(
+    runner: CliRunner, project: Path, tmp_path: Path
+) -> None:
+    world = _build_filtered_nested_world(tmp_path / "fixtures")
+    nested = world["nested"]
+    assert isinstance(nested, Path)
+    _write_modules_config(
+        project,
+        {
+            "nested": (
+                str(nested),
+                "vendor/nested",
+                {"v1": ("sha", str(world["nested_sha"]))},
+            )
+        },
+        groups={"release": {"nested": "v1"}},
+        default_group="release",
+        filters={("nested", "v1"): RefFilter(exclude=("src",))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    checkout = project / "vendor" / "nested"
+    assert head_sha(checkout / "docs" / "dep") == world["docs_first"]
+    assert not (checkout / "src").exists()
+    assert not (checkout / "src" / "dep").exists()
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+
+
+# Phase 4: check reports filter drift, check --sync repairs it, and
+# list --filters shows every configured filter.
+
+
+def test_check_fails_on_sparse_drift_and_sync_reapplies_the_filter(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+        filters={("shared", "v1"): RefFilter(include=("docs", "README.md"))},
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+    # drift: the sparse state is disabled by hand, HEAD stays on the locked sha
+    _git(["sparse-checkout", "disable"], checkout)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(checkout) in result.stderr
+    assert "module sync" in result.stderr
+    # --sync re-applies the filter without moving HEAD
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == filter_remote["first"]
+    assert _applied_sparse_patterns(checkout) == ("/docs", "/README.md")
+    # drift to other patterns fails too, and --sync repairs it
+    _git(["sparse-checkout", "set", "/src"], checkout)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(checkout) in result.stderr
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert _applied_sparse_patterns(checkout) == ("/docs", "/README.md")
+    assert (checkout / "docs" / "guide.md").is_file()
+    assert not (checkout / "src").exists()
+
+
+def test_check_fails_on_an_unfiltered_ref_with_a_sparse_worktree(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    assert runner.invoke(main, ["module", "sync"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    assert _applied_sparse_patterns(checkout) is None
+    assert runner.invoke(main, ["module", "check"]).exit_code == 0
+    # drift: the worktree goes sparse by hand on a ref without a filter
+    _git(["sparse-checkout", "init", "--no-cone"], checkout)
+    _git(["sparse-checkout", "set", "/docs"], checkout)
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert str(checkout) in result.stderr
+    assert "module sync" in result.stderr
+    # --sync disables the sparse state again
+    result = runner.invoke(main, ["module", "check", "--sync"])
+    assert result.exit_code == 0, result.stderr
+    assert _applied_sparse_patterns(checkout) is None
+    assert (checkout / "src" / "main.py").is_file()
+
+
+def test_list_filters_prints_one_line_per_filtered_ref(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")}),
+            "other": (str(bare), "vendor/other", {"v1": ("ref", "v0.2.0")}),
+        },
+        groups={"release": {"shared": "v1", "other": "v1"}},
+        default_group="release",
+        filters={
+            ("shared", "v1"): RefFilter(include=("docs", "README.md")),
+            ("other", "v1"): RefFilter(exclude=("src",)),
+        },
+    )
+    result = runner.invoke(main, ["module", "list", "--filters"])
+    assert result.exit_code == 0, result.stderr
+    lines = result.output.splitlines()
+    # the table stays unchanged and the filter lines come after it
+    assert lines[0].startswith("name")
+    assert "shared.v1: include docs, README.md" in lines
+    assert "other.v1: exclude src" in lines
+    # modules are sorted by name: the other module prints first
+    assert lines.index("other.v1: exclude src") < lines.index(
+        "shared.v1: include docs, README.md"
+    )
+    assert "selected group: release" in result.output
+
+
+def test_list_filters_without_a_filter_says_so(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+    )
+    result = runner.invoke(main, ["module", "list", "--filters"])
+    assert result.exit_code == 0, result.stderr
+    assert "no filters configured" in result.output
+    assert result.output.splitlines()[-1] == "no filters configured"
+
+
+def test_list_filters_composes_with_groups(
+    runner: CliRunner, project: Path, filter_remote: dict[str, object]
+) -> None:
+    bare = filter_remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {"shared": (str(bare), "vendor/shared", {"v1": ("ref", "v1.0.0")})},
+        groups={"release": {"shared": "v1"}},
+        default_group="release",
+        filters={("shared", "v1"): RefFilter(include=("docs",))},
+    )
+    result = runner.invoke(main, ["module", "list", "--groups", "--filters"])
+    assert result.exit_code == 0, result.stderr
+    # the group mapping prints instead of the table, then the filter line
+    assert result.output.splitlines() == [
+        "group 'release' (selected): shared = v1",
+        "shared.v1: include docs",
+    ]

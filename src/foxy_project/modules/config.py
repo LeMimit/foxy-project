@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
@@ -22,17 +24,32 @@ class ModuleConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class RefFilter:
+    """The path filter of one ref pin: exactly one of include or exclude.
+
+    ``include`` lands only the listed paths in the checkout, ``exclude``
+    lands everything except them. Entries are literal paths relative to
+    the repository root.
+    """
+
+    include: tuple[str, ...] | None = None
+    exclude: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
 class Ref:
     """One named pin of a module: exactly one of a git ref or a commit sha.
 
     ``nested`` controls whether sync handles the nested content of the
     checkout for this pin: git submodules and a Foxy project declared
     inside it. It defaults to True and is written only when False.
+    ``filter`` is the path filter of the pin, None for a full checkout.
     """
 
     ref: str | None = None
     sha: str | None = None
     nested: bool = True
+    filter: RefFilter | None = None
 
 
 @dataclass(frozen=True)
@@ -132,12 +149,82 @@ def _parse_refs(name: str, raw: object, path: Path) -> dict[str, Ref]:
             raise ModuleConfigError(
                 f"{path}: module {name!r}: ref {ref_name!r}: 'nested' must be a boolean"
             )
-        refs[ref_name] = Ref(ref=ref, sha=sha, nested=nested)
+        ref_filter = _parse_filter(name, ref_name, path, entry.get("filter"))
+        refs[ref_name] = Ref(ref=ref, sha=sha, nested=nested, filter=ref_filter)
     if not refs:
         raise ModuleConfigError(
             f"{path}: module {name!r} must declare at least one ref"
         )
     return refs
+
+
+_FILTER_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _normalize_filter_entry(entry: str) -> str:
+    """Strip a leading ``./`` and trailing slashes from one filter entry."""
+    entry = entry.removeprefix("./")
+    return entry.rstrip("/")
+
+
+def _parse_filter(
+    name: str, ref_name: str, path: Path, raw: object
+) -> RefFilter | None:
+    """The ``filter`` table of one ref pin: exactly one of include or exclude.
+
+    Each direction is a non-empty array of non-empty strings: literal paths
+    relative to the repository root. Absolute paths, a leading ``/``, a
+    drive letter, and ``..`` segments are refused. A leading ``./`` and a
+    trailing slash strip on parse.
+    """
+    prefix = f"{path}: module {name!r}: ref {ref_name!r}:"
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ModuleConfigError(
+            f"{prefix} 'filter' must be a table with exactly one of"
+            " 'include' or 'exclude'"
+        )
+    unknown = sorted(set(raw) - {"include", "exclude"})
+    if unknown:
+        raise ModuleConfigError(
+            f"{prefix} 'filter' accepts only 'include' or 'exclude';"
+            f" unknown key {unknown[0]!r}"
+        )
+    include = raw.get("include")
+    exclude = raw.get("exclude")
+    if (include is None) == (exclude is None):
+        raise ModuleConfigError(
+            f"{prefix} 'filter' must set exactly one of 'include' or 'exclude'"
+        )
+    direction, values = (
+        ("include", include) if include is not None else ("exclude", exclude)
+    )
+    if not isinstance(values, list):
+        raise ModuleConfigError(f"{prefix} '{direction}' must be an array of strings")
+    if not values:
+        raise ModuleConfigError(f"{prefix} '{direction}' must not be empty")
+    entries: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value:
+            raise ModuleConfigError(
+                f"{prefix} '{direction}' entries must be non-empty strings"
+            )
+        entry = _normalize_filter_entry(value)
+        if (
+            not entry
+            or entry.startswith(("/", "\\"))
+            or _FILTER_DRIVE_RE.match(entry)
+            or ".." in entry.split("/")
+        ):
+            raise ModuleConfigError(
+                f"{prefix} '{direction}' entry {value!r} must be a relative"
+                " path without '..' segments"
+            )
+        entries.append(entry)
+    if direction == "include":
+        return RefFilter(include=tuple(entries))
+    return RefFilter(exclude=tuple(entries))
 
 
 def _parse_module(name: str, data: object, path: Path, project_root: Path) -> Module:
