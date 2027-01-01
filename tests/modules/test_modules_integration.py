@@ -30,6 +30,8 @@ from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_cache
 from foxy_project.modules.workspace import ensure_ignored
 from foxy_project.modules.workspace import ensure_sha
+from foxy_project.modules.workspace import has_nested_project
+from foxy_project.modules.workspace import has_submodules
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
 from foxy_project.modules.workspace import is_tracked
@@ -1957,7 +1959,8 @@ def test_sync_dirty_checkout_refuses_after_recording_the_group(
     (checkout / "file.txt").write_text("local edit", encoding="utf-8")
     result = runner.invoke(main, ["module", "sync", "dev"])
     assert result.exit_code == 1
-    assert "dirty" in result.stderr
+    # the failure detail prints in the end summary on stdout
+    assert "dirty" in result.output
     # the group is recorded first, the checkout is untouched
     assert 'group = "dev"' in (
         project / ".git" / "foxy-project" / "state.toml"
@@ -2085,9 +2088,11 @@ def test_sync_refuses_a_legacy_clone_at_the_module_path(
     _git(["clone", "--quiet", str(bare), str(checkout)], project)
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    assert "delete" in result.stderr
-    assert str(checkout) in result.stderr
-    assert "module sync" in result.stderr
+    # the failure detail prints in the end summary on stdout; the long path
+    # wraps, so assert the stable parts instead of the whole path
+    assert "delete" in result.output
+    assert "shared" in result.output
+    assert "module sync" in result.output
     # the legacy clone is left untouched: no auto-deletion
     assert (checkout / ".git").is_dir()
 
@@ -2112,9 +2117,11 @@ def test_sync_refuses_to_overwrite_a_broken_worktree(
     shutil.rmtree(Path(line.removeprefix("gitdir:").strip()))
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    assert "delete" in result.stderr
-    assert str(checkout) in result.stderr
-    assert "module sync" in result.stderr
+    # the failure detail prints in the end summary on stdout; the long path
+    # wraps, so assert the stable parts instead of the whole path
+    assert "delete" in result.output
+    assert "shared" in result.output
+    assert "module sync" in result.output
     # git refuses to re-add over the directory: it is left untouched
     assert (checkout / "file.txt").exists()
 
@@ -2284,7 +2291,8 @@ def test_sync_missing_filter_entry_fails_and_other_modules_sync(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    assert "filter entry 'MISSING.md'" in result.stderr
+    # the failure detail prints in the end summary on stdout
+    assert "filter entry 'MISSING.md'" in result.output
     assert "synced good" in result.output
     assert (project / "vendor" / "good" / "README.md").is_file()
     # the missing entry fails before the worktree lands
@@ -2774,6 +2782,43 @@ def test_sync_submodules_is_a_noop_without_gitmodules(tmp_path: Path) -> None:
     sync_submodules(plain)  # returns None: no .gitmodules to process
 
 
+def test_has_submodules_reads_gitmodules_and_the_filter(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "file.txt").write_text("x", encoding="utf-8")
+    _git(["add", "file.txt"], repo)
+    _git(["commit", "-qm", "feat: first"], repo)
+    # no .gitmodules: no submodule work
+    assert has_submodules(repo) is False
+    # a .gitmodules entry: submodule work
+    (repo / ".gitmodules").write_text(
+        '[submodule "dep"]\n\tpath = dep\n\turl = ../dep.git\n', encoding="utf-8"
+    )
+    assert has_submodules(repo) is True
+    # a filter that excludes the only path: no submodule work
+    assert has_submodules(repo, RefFilter(exclude=("dep",))) is False
+    # a filter that keeps the path: submodule work
+    assert has_submodules(repo, RefFilter(exclude=("other",))) is True
+
+
+def test_has_nested_project_detects_the_modules_section(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    # no modules section: no nested project
+    assert has_nested_project(repo) is False
+    # a modules section: nested project
+    (repo / "foxy-project.toml").write_text(
+        '[modules.alpha]\nurl = "../alpha.git"\npath = "vendor/alpha"\n'
+        "[modules.alpha.refs]\n"
+        'v1 = { sha = "0000000000000000000000000000000000000000" }\n',
+        encoding="utf-8",
+    )
+    assert has_nested_project(repo) is True
+    # an invalid configuration: True, so sync_nested runs and raises the real error
+    (repo / "foxy-project.toml").write_text("[modules.alpha]\n", encoding="utf-8")
+    assert has_nested_project(repo) is True
+
+
 def test_sync_submodules_moves_a_nested_pointer_to_the_recorded_sha(
     submodule_chain: dict[str, object], tmp_path: Path
 ) -> None:
@@ -2866,8 +2911,9 @@ def test_sync_folds_a_submodule_failure_into_the_module_error(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    assert "broken" in result.stderr
-    assert "submodule" in result.stderr
+    # the failure detail prints in the end summary on stdout
+    assert "broken" in result.output
+    assert "submodule" in result.output
     # the remaining modules still sync
     assert "synced healthy" in result.output
     assert head_sha(project / "vendor" / "healthy") == remote["first"]
@@ -2992,10 +3038,11 @@ def test_sync_fails_on_a_missing_nested_lock_with_the_fix_hint(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    # the error names the nested checkout root and the fix
-    assert str(project / "vendor" / "nested") in result.stderr
-    assert "module lock" in result.stderr
-    assert "commit" in result.stderr
+    # the error names the nested checkout and the fix, on stdout; the long
+    # path wraps, so assert the stable parts
+    assert "nested" in result.output
+    assert "module lock" in result.output
+    assert "commit" in result.output
     # check reports the same precondition failure
     assert runner.invoke(main, ["module", "check"]).exit_code == 1
 
@@ -3021,8 +3068,10 @@ def test_sync_fails_on_a_missing_nested_default_group_with_the_fix_hint(
     assert runner.invoke(main, ["module", "lock"]).exit_code == 0
     result = runner.invoke(main, ["module", "sync"])
     assert result.exit_code == 1
-    assert str(project / "vendor" / "nested") in result.stderr
-    assert "default-group" in result.stderr
+    # the error names the nested checkout and the fix, on stdout; the long
+    # path wraps, so assert the stable parts
+    assert "nested" in result.output
+    assert "default-group" in result.output
 
 
 def test_check_verifies_nested_drift_and_repairs_it(

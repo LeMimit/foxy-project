@@ -61,6 +61,8 @@ foxy-project module sync
 
 ```text
 synced demo (edge)
+sync done: 1 synced, 0 failed, 0.4s total
+  demo  ok  0.4s
 ```
 
 Naming a group syncs it and records it as the selected group.
@@ -71,6 +73,8 @@ foxy-project module sync release
 
 ```text
 synced demo (stable)
+sync done: 1 synced, 0 failed, 0.3s total
+  demo  ok  0.3s
 ```
 
 ## 5. Inspect and verify
@@ -108,6 +112,8 @@ foxy-project module sync default
 
 ```text
 synced demo (edge)
+sync done: 1 synced, 0 failed, 0.3s total
+  demo  ok  0.3s
 ```
 
 `list` now marks the `default` selection.
