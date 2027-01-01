@@ -1,16 +1,16 @@
-# Vendor your first module
+# Add your first module
 
-In this tutorial you vendor an external git repository into your project with foxy-project module. You will add a module with two refs, put the refs in groups, sync the checkouts, switch between the groups, and remove the module. Each command prints what it did.
+In this tutorial you add an external git repository to your project with foxy-project module. You will add a module with two refs, put the refs in groups, sync the checkouts, switch between the groups, and remove the module. Each command prints what it did.
 
 You need foxy-project installed and a git repository to work in.
 
-## 1. Create a module to vendor
+## 1. Create a repository to add
 
-Create a small repository with two versions to vendor.
+Create a small repository with two versions to add.
 
 ```console
-git init vendor-lib
-cd vendor-lib
+git init demo-lib
+cd demo-lib
 git commit --allow-empty -m "feat: add the greeting"
 git tag v1.0.0
 git commit --allow-empty -m "fix: correct the sender"
@@ -23,8 +23,8 @@ cd ..
 In your project repository, declare the module and one ref for each version. The `--url` value can be a git url or a local path.
 
 ```console
-foxy-project module add demo --name stable --ref v1.0.0 --url ../vendor-lib --path vendor/demo
-foxy-project module add demo --name edge --ref v1.1.0 --url ../vendor-lib --path vendor/demo
+foxy-project module add demo --name stable --ref v1.0.0 --url ../demo-lib --path modules/demo
+foxy-project module add demo --name edge --ref v1.1.0 --url ../demo-lib --path modules/demo
 ```
 
 The first `add` writes `foxy-project.toml`, locks the ref, and creates a `default` group holding `demo = stable`. Each later `add` of a new ref moves the `default` group to that ref.
@@ -82,9 +82,9 @@ foxy-project module list
 ```
 
 ```text
-name  ref      pin         path         status
-demo  *stable  ref v1.0.0  vendor/demo  locked
-demo  edge     ref v1.1.0  vendor/demo  locked
+name  ref      pin         path          status
+demo  *stable  ref v1.0.0  modules/demo  locked
+demo  edge     ref v1.1.0  modules/demo  locked
 selected group: release
 ```
 
@@ -113,9 +113,9 @@ synced demo (edge)
 `list` now marks the `default` selection.
 
 ```text
-name  ref     pin         path         status
-demo  stable  ref v1.0.0  vendor/demo  locked
-demo  *edge   ref v1.1.0  vendor/demo  locked
+name  ref     pin         path          status
+demo  stable  ref v1.0.0  modules/demo  locked
+demo  *edge   ref v1.1.0  modules/demo  locked
 selected group: default
 ```
 
@@ -131,7 +131,7 @@ foxy-project module remove demo
 removed demo from foxy-project.toml
 removed demo from groups default, release
 removed demo from foxy-project.lock
-checkout kept at vendor/demo; re-run with --delete-checkout to remove it
+checkout kept at modules/demo; re-run with --delete-checkout to remove it
 ```
 
 The checkout stays on disk. Re-run with `--delete-checkout` to remove the checkout directory, the module cache, and the `.gitignore` line.

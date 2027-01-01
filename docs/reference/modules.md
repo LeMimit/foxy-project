@@ -1,6 +1,6 @@
 # Modules reference
 
-Modules vendor external git repositories into your project tree as an alternative to git submodules. For the design rationale, see [How modules work](../explanation/how-modules-work.md). For task guides, see the [how-to guides](../../README.md#how-to-guides).
+Modules are external git repositories checked out into your project tree, as an alternative to git submodules. For the design rationale, see [How modules work](../explanation/how-modules-work.md). For task guides, see the [how-to guides](../../README.md#how-to-guides).
 
 ## Configuration
 
@@ -12,12 +12,12 @@ default-group = "release"
 
 [modules.shared]
 url = "https://github.com/example/shared.git"
-path = "vendor/shared"
+path = "modules/shared"
 refs = { v1 = { ref = "v1.2.3" }, pinned = { sha = "65c1c1f0e2d3b4a5968778695a4b3c2d1e0f9a8b" } }
 
 [modules.demo]
 url = "https://github.com/example/demo.git"
-path = "vendor/demo"
+path = "modules/demo"
 refs = { v1 = { ref = "v0.1.0" } }
 
 [groups]
@@ -50,7 +50,7 @@ The configuration is validated on every read. `list`, `lock`, `sync`, and `check
 
 - `foxy-project.lock` at the project root, committed. It holds the resolved sha of every ref pin. `lock` rewrites it from the configuration.
 - `.git/foxy-project/state.toml` holds the selected group under `[modules] group`. It is never committed.
-- `.git/foxy-project/cache/` holds one bare repository cache per module, keyed by the checkout path relative to the project root: `cache/vendor/shared.git`. The checkouts of a nested Foxy project cache under the same hierarchy: `cache/vendor/shared/vendor/deep.git`. A module path outside the project root keys on a flattened full path. `sync` migrates a cache stored under the old name-keyed layout (`cache/<name>.git`) to the path key. Checkouts are git worktrees of these caches.
+- `.git/foxy-project/cache/` holds one bare repository cache per module, keyed by the checkout path relative to the project root: `cache/modules/shared.git`. The checkouts of a nested Foxy project cache under the same hierarchy: `cache/modules/modules/deep.git`. A module path outside the project root keys on a flattened full path. `sync` migrates a cache stored under the old name-keyed layout (`cache/<name>.git`) to the path key. Checkouts are git worktrees of these caches.
 - `.gitignore` gains a line for each module path when `sync` materializes a checkout.
 
 ## Commands

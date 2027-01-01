@@ -1,6 +1,6 @@
 # Add a module
 
-Declare an external git repository as a module, lock its refs, and materialize its checkout. For a guided walkthrough, see [Vendor your first module](../tutorials/your-first-module.md). For every flag and failure mode, see the [modules reference](../reference/modules.md).
+Declare an external git repository as a module, lock its refs, and materialize its checkout. For a guided walkthrough, see [Add your first module](../tutorials/your-first-module.md). For every flag and failure mode, see the [modules reference](../reference/modules.md).
 
 ## 1. Add a ref
 
