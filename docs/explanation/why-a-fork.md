@@ -7,7 +7,7 @@
 Auto-changelog generates a changelog from the git history. The fork grew three areas on top of that base:
 
 - **Version management.** Three conventional-commit version schemes built on setuptools-scm, plus version-file generation. See [Version schemes](../reference/version-schemes.md).
-- **Vendored modules.** Git repositories vendored into the project tree with named refs, groups, and a lock file, as an alternative to git submodules. See [How modules work](how-modules-work.md).
+- **Modules.** External git repositories checked out into the project tree with named refs, groups, and a lock file, as an alternative to git submodules. See [How modules work](how-modules-work.md).
 - **Commit validation.** The `check` command validates one commit message against the changelog parser. See [Validate a commit message](../how-to/validate-commit-messages.md).
 
 The variant emojis and the calendar tag pattern extend the changelog generator itself.

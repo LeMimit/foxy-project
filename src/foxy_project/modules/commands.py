@@ -554,7 +554,7 @@ def _remove_module(
             _remove_tree(cache)
             click.echo(f"deleted cache {_display_path(root, cache)}")
         # the path prefix holds every nested cache key, e.g.
-        # cache/vendor/shared.git and cache/vendor/shared/vendor/deep.git
+        # cache/modules/shared.git and cache/modules/shared/modules/deep.git
         prefix = cache.with_name(cache.name.removesuffix(".git"))
         if prefix.is_dir():
             _remove_tree(prefix)
@@ -570,7 +570,7 @@ def _remove_module(
         )
 
 
-@click.group(help="Manage vendored git modules declared in the project configuration.")
+@click.group(help="Manage git-based modules declared in the project configuration.")
 def module() -> None:
     pass
 

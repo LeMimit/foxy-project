@@ -1,6 +1,6 @@
 # How modules work
 
-Modules vendor external git repositories into the project tree. This page explains the design: why it replaces git submodules, how the worktree and cache layout works, and what the constraints are.
+Modules are external git repositories that foxy-project checks out into the project tree. This page explains the design: why it replaces git submodules, how the worktree and cache layout works, and what the constraints are.
 
 ## The problem with submodules
 
@@ -37,7 +37,7 @@ A module checkout can carry git submodules or declare a Foxy project of its own.
 ## Alternatives considered
 
 - **Git submodules.** Rejected for the reasons above: one ref per submodule, hand-driven switching, and index coupling.
-- **Vendored copies without git.** Rejected because they lose history and make updates a manual diff.
+- **Plain copies without git.** Rejected because they lose history and make updates a manual diff.
 
 ## Constraints
 

@@ -48,7 +48,7 @@ foxy-project version
 
 Foxy-project prints the version, such as `1.2.0-dev3`.
 
-For a guided path, see the tutorials: [generate your first changelog](docs/tutorials/first-changelog.md) and [vendor your first module](docs/tutorials/your-first-module.md).
+For a guided path, see the tutorials: [generate your first changelog](docs/tutorials/first-changelog.md) and [add your first module](docs/tutorials/your-first-module.md).
 
 ## Features
 
@@ -65,7 +65,7 @@ Foxy-project works with any git repository, Python or not.
 ### Tutorials
 
 - [Generate your first changelog](docs/tutorials/first-changelog.md)
-- [Vendor your first module](docs/tutorials/your-first-module.md)
+- [Add your first module](docs/tutorials/your-first-module.md)
 
 ### How-to guides
 

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Git workspace operations for vendored module checkouts.
+"""Git workspace operations for module checkouts.
 
 Each module materializes from a bare cache under ``.git/foxy-project/``
 keyed by the checkout path: ``ensure_cache`` creates and repairs the
@@ -101,7 +101,7 @@ def cache_path(project_root: Path, path: Path) -> Path:
     The bare cache directory of the checkout at ``path``, inside the parent ``.git``.
 
     The cache is keyed by the checkout path relative to the project root,
-    posix style: ``cache/vendor/shared.git``. A module path that does not
+    posix style: ``cache/modules/shared.git``. A module path that does not
     sit under the project root keys on a flattened full path. The cache is
     created on first sync, never committed, and untouched by the parent
     repository's ``git gc`` and ``git clean``.
@@ -965,7 +965,7 @@ def remove_ignored(project_root: Path, path: Path) -> bool:
     Remove the module path line from ``.gitignore``, when present.
 
     Removes the exact ``<relpath>/`` line appended by ``ensure_ignored``;
-    similar paths such as ``vendor/mod/sub/`` are left untouched. Returns
+    similar paths such as ``modules/mod/sub/`` are left untouched. Returns
     whether the file changed.
     """
     line = _relative(project_root, path) + "/"

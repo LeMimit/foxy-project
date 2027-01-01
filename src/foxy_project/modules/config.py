@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Validated configuration model for vendored modules."""
+"""Validated configuration model for the project's git-based modules."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class Ref:
 
 @dataclass(frozen=True)
 class Module:
-    """A vendored git repository declared in the project configuration."""
+    """A git repository declared as a module in the project configuration."""
 
     name: str
     url: str
@@ -334,7 +334,7 @@ def _parse_default_group(
 
 def read_modules(project_root: Path) -> ModulesConfig:
     """
-    Read the vendored modules configuration from a single config file.
+    Read the modules configuration from a single config file.
 
     The modules section comes from ``[tool.foxy-project]`` in
     ``pyproject.toml`` or from the root of ``foxy-project.toml``, never

@@ -11,7 +11,7 @@ A module checkout can carry content of its own: git submodules, or a Foxy projec
 
 A nested Foxy project must commit `foxy-project.lock` and set `default-group`. When either is missing, `sync` fails with the fix: run `foxy-project module lock` inside the nested checkout and commit the lock, or set `default-group` in the nested configuration. Refs are never re-resolved from the parent.
 
-Nested checkouts cache under the same hierarchy as top-level ones, `cache/vendor/shared/vendor/deep.git`, and recurse in turn. A repeated nested checkout root fails with a cycle error.
+Nested checkouts cache under the same hierarchy as top-level ones, `cache/modules/modules/deep.git`, and recurse in turn. A repeated nested checkout root fails with a cycle error.
 
 A submodule with uncommitted changes refuses the sync: commit or stash the changes first, then sync again.
 

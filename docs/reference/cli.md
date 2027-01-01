@@ -13,7 +13,7 @@ Commands:
   changelog  Generate a changelog based on the commit history.
   check      Check that a commit message is well formatted for the changelog.
   init       Initialize foxy-project in the current git repository.
-  module     Manage vendored git modules declared in the project configuration.
+  module     Manage git-based modules declared in the project configuration.
   version    View project's version based on the commit history.
 ```
 
@@ -94,7 +94,7 @@ Prints the version computed from the tags and the commit history. The default sc
 
 ## foxy-project module
 
-Manages vendored git modules declared in the project configuration. The group has eight subcommands.
+Manages git-based modules declared in the project configuration. The group has eight subcommands.
 
 | Subcommand | Behavior |
 | --- | --- |
