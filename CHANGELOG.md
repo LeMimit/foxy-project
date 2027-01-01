@@ -3,6 +3,21 @@
 
 A tool which generates a changelog and manage version for any git repository using conventional commits specification
 
+## 2.10.0
+
+> `2027-01-01`
+
+### New features 🚀
+
+* **module**: add progress to sync ([#100](https://github.com/LeMimit/foxy-project/issues/100))
+* **module**: add use command to switch the active group ([#98](https://github.com/LeMimit/foxy-project/issues/98))
+
+### Docs 📚
+
+* **module**: remove vendor term ([#99](https://github.com/LeMimit/foxy-project/issues/99))
+
+Full set of changes: [`2.9.0...2.10.0`](https://github.com/LeMimit/foxy-project/compare/2.9.0...2.10.0)
+
 ## 2.9.0
 
 > `2026-12-28`
