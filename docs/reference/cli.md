@@ -94,7 +94,7 @@ Prints the version computed from the tags and the commit history. The default sc
 
 ## foxy-project module
 
-Manages vendored git modules declared in the project configuration. The group has seven subcommands.
+Manages vendored git modules declared in the project configuration. The group has eight subcommands.
 
 | Subcommand | Behavior |
 | --- | --- |
@@ -105,6 +105,7 @@ Manages vendored git modules declared in the project configuration. The group ha
 | `lock` | Resolves the configured refs into `foxy-project.lock`. |
 | `remove` | Removes a module, one of its refs, or a group with `remove group GROUP`. |
 | `sync` | Materializes the checkouts for the selected or named group. |
+| `use` | Records GROUP as the active group without syncing. |
 
 The commands write `foxy-project.toml`, `foxy-project.lock`, and the `.gitignore` lines for the checkout paths. The selected group lives in `.git/foxy-project/state.toml` and is never committed.
 

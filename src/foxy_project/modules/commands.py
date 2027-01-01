@@ -957,6 +957,36 @@ def sync(group: str | None) -> None:
         raise SystemExit(1)
 
 
+@module.command(
+    name="use",
+    help="Record GROUP as the active group without syncing.",
+)
+@click.argument("group")
+def use(group: str) -> None:
+    """
+    Record GROUP as the active group in .git/foxy-project/state.toml.
+
+    The command validates GROUP against the project configuration, then
+    writes the state file. Bare sync, check, and list act on GROUP
+    afterwards. It never materializes checkouts, never reads the lock file,
+    and never touches default-group. Run foxy-project module sync to move
+    the checkouts to GROUP. sync GROUP remains the one-step alternative
+    that records and materializes in a single pass.
+    """
+    root = _project_root()
+    config = _load_config()
+    if group not in config.groups:
+        raise click.ClickException(
+            f"no group {group!r} in the project configuration; valid"
+            f" groups: {_valid_groups_hint(config)}"
+        )
+    try:
+        state.write_selected_group(root, group)
+    except state.StateError as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"active group = {group!r}; run foxy-project module sync to materialize")
+
+
 def _selected(config: ModulesConfig, name: str | None) -> dict[str, Module]:
     if name is None:
         return config.modules

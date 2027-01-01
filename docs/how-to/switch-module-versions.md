@@ -44,3 +44,5 @@ foxy-project module check
 ## Switch back
 
 A bare `foxy-project module sync` re-materializes the selected group. Sync another group to switch to it.
+
+To change the active group without materializing anything, run `foxy-project module use GROUP`. A bare `check` then verifies that group, and a bare `sync` moves the checkouts to it.
