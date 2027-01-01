@@ -2372,6 +2372,52 @@ def test_check_verifies_the_active_selection_only(
     assert (project / LOCK_FILE).read_bytes() == lock_before
 
 
+def test_use_records_the_active_group_without_syncing(
+    runner: CliRunner, project: Path, remote: dict[str, object]
+) -> None:
+    bare = remote["bare"]
+    assert isinstance(bare, Path)
+    _write_modules_config(
+        project,
+        {
+            "shared": (
+                str(bare),
+                "vendor/shared",
+                {"v1": ("ref", "v1.0.0"), "v2": ("ref", "v0.2.0")},
+            )
+        },
+        groups={"release": {"shared": "v1"}, "dev": {"shared": "v2"}},
+        default_group="release",
+    )
+    assert runner.invoke(main, ["module", "lock"]).exit_code == 0
+    checkout = project / "vendor" / "shared"
+    assert runner.invoke(main, ["module", "sync", "release"]).exit_code == 0
+    state_file = project / ".git" / "foxy-project" / "state.toml"
+    # use records the group and leaves the checkout on the old group's sha
+    result = runner.invoke(main, ["module", "use", "dev"])
+    assert result.exit_code == 0, result.stderr
+    assert "active group = 'dev'" in result.output
+    assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
+    assert head_sha(checkout) == remote["first"]
+    # a bare check now acts on the recorded group and fails on the drift
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 1
+    assert "the selection expects" in result.stderr
+    # a bare sync materializes the recorded group
+    result = runner.invoke(main, ["module", "sync"])
+    assert result.exit_code == 0, result.stderr
+    assert head_sha(checkout) == remote["second"]
+    result = runner.invoke(main, ["module", "check"])
+    assert result.exit_code == 0, result.stderr
+    assert "group 'dev'" in result.output
+    # an unknown group fails with the valid-groups hint and records nothing
+    result = runner.invoke(main, ["module", "use", "nope"])
+    assert result.exit_code == 1
+    assert "no group 'nope'" in result.stderr
+    assert "valid groups: dev, release" in result.stderr
+    assert 'group = "dev"' in state_file.read_text(encoding="utf-8")
+
+
 def test_check_fails_when_the_selection_has_no_lock_entry(
     runner: CliRunner, project: Path, remote: dict[str, object]
 ) -> None:

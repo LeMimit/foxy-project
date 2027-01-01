@@ -125,6 +125,16 @@ For a ref whose `nested` flag is set, `sync` also handles the nested content of 
 
 `.gitignore` entries stay top-level only: nested paths sit inside an already ignored directory. A failure inside nested content folds into the module's error entry; the remaining modules still sync, and the command exits with code 1.
 
+### use
+
+```console
+foxy-project module use GROUP
+```
+
+Records GROUP as the active group in the local state and exits. The command validates GROUP against the configuration, then writes `.git/foxy-project/state.toml`. It never materializes checkouts, never reads the lock file, and never touches `default-group`. Bare `sync`, `check`, and `list --groups` then act on GROUP.
+
+An unknown group fails with the same error `sync` gives, naming the valid groups. The success line points to `foxy-project module sync`, which moves the checkouts to GROUP. `sync GROUP` remains the one-step record-and-materialize alternative.
+
 ### check
 
 ```console
