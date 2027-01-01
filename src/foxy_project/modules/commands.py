@@ -27,10 +27,13 @@ from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
 from foxy_project.modules.lock import write_lock
+from foxy_project.modules.progress import SyncDisplay
 from foxy_project.modules.workspace import WorkspaceError
 from foxy_project.modules.workspace import apply_ref_filter
 from foxy_project.modules.workspace import cache_path
 from foxy_project.modules.workspace import ensure_ignored
+from foxy_project.modules.workspace import has_nested_project
+from foxy_project.modules.workspace import has_submodules
 from foxy_project.modules.workspace import has_tracked_changes
 from foxy_project.modules.workspace import head_sha
 from foxy_project.modules.workspace import is_dirty
@@ -899,6 +902,9 @@ def sync(group: str | None) -> None:
     """
     root = _project_root()
     config = _load_config()
+    if not config.modules:
+        click.echo("no modules configured")
+        return
     try:
         if group is not None:
             if group not in config.groups:
@@ -935,25 +941,55 @@ def sync(group: str | None) -> None:
             click.echo(problem, err=True)
         raise SystemExit(1)
     errors: list[str] = []
-    for module in config.modules.values():
-        ref_name = mapping[module.name]
-        sha = current.shas[(module.name, ref_name)]
-        cache = cache_path(root, module.path)
-        ref_filter = module.refs[ref_name].filter
-        try:
-            migrate_cache(root, module.name, cache, module.path)
-            materialize_checkout(module.url, sha, module.path, cache, ref_filter)
-            ensure_ignored(root, module.path)
-            if module.refs[ref_name].nested:
-                sync_submodules(module.path, ref_filter)
-                sync_nested(root, module.path, ref_filter=ref_filter)
-        except (ModuleConfigError, WorkspaceError) as error:
-            errors.append(f"{module.name}: {error}")
-        else:
-            click.echo(f"synced {module.name} ({ref_name})")
+    interrupted_name: str | None = None
+    display = SyncDisplay(
+        [module.name for module in config.modules.values()], group=selected
+    )
+    display.start()
+    try:
+        for module in config.modules.values():
+            display.begin(module.name)
+            ref_name = mapping[module.name]
+            sha = current.shas[(module.name, ref_name)]
+            cache = cache_path(root, module.path)
+            ref_filter = module.refs[ref_name].filter
+            try:
+                migrate_cache(root, module.name, cache, module.path)
+                materialize_checkout(
+                    module.url,
+                    sha,
+                    module.path,
+                    cache,
+                    ref_filter,
+                    on_frame=display.frame,
+                    on_step=display.step,
+                )
+                ensure_ignored(root, module.path)
+                if module.refs[ref_name].nested:
+                    if has_submodules(module.path, ref_filter):
+                        display.step("submodules")
+                        sync_submodules(module.path, ref_filter, on_frame=display.frame)
+                    if has_nested_project(module.path):
+                        display.step("nested")
+                        sync_nested(root, module.path, ref_filter=ref_filter)
+            except KeyboardInterrupt:
+                display.interrupted()
+                interrupted_name = module.name
+                break
+            except (ModuleConfigError, WorkspaceError) as error:
+                display.failed(str(error))
+                errors.append(f"{module.name}: {error}")
+            else:
+                display.succeeded()
+                if not display.live:
+                    click.echo(f"synced {module.name} ({ref_name})")
+    finally:
+        display.stop()
+    if interrupted_name is not None:
+        display.print_summary(interrupted=interrupted_name, include_step_times=False)
+        raise SystemExit(130)
+    display.print_summary(include_step_times=display.live)
     if errors:
-        for error in errors:
-            click.echo(error, err=True)
         raise SystemExit(1)
 
 

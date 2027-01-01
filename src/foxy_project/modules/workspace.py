@@ -22,18 +22,22 @@ are verified.
 
 from __future__ import annotations
 
+import codecs
+import io
 import logging
 import os
 import re
 import shutil
 import stat
 import subprocess
+import threading
 
 
 logger = logging.getLogger(__name__)
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import cast
 
 from foxy_project.modules.config import ModuleConfigError
 from foxy_project.modules.config import ModulesConfig
@@ -42,6 +46,7 @@ from foxy_project.modules.config import read_modules
 from foxy_project.modules.lock import LOCK_FILE
 from foxy_project.modules.lock import Lock
 from foxy_project.modules.lock import read_lock
+from foxy_project.modules.progress import GitFrameParser
 
 
 if TYPE_CHECKING:
@@ -63,6 +68,21 @@ class WorkspaceError(RuntimeError):
     """Raised when a module checkout git operation fails."""
 
 
+def _git_env() -> dict[str, str]:
+    """
+    The environment of every git call.
+
+    ``LC_ALL=C`` keeps progress and error messages English, so the frame
+    parser matches and the errors the sync display shows are English.
+    ``GIT_TERMINAL_PROMPT=0`` fails fast on a url that needs credentials
+    instead of hanging on a hidden prompt.
+    """
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _run(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -70,6 +90,67 @@ def _run(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         check=False,
+        env=_git_env(),
+    )
+
+
+def _run_streaming(
+    args: Sequence[str],
+    cwd: Path,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """
+    Run git, forwarding its progress frames to ``on_frame`` as they arrive.
+
+    ``on_frame`` receives one ``(step, detail)`` pair per parsed frame;
+    None keeps ``_run``'s silent behavior. The result is shaped like
+    ``_run``'s, so ``_check`` keeps working unchanged. Stdout drains on a
+    worker thread while the caller reads stderr in chunks, so neither pipe
+    fills and blocks git while the other is still being written.
+    """
+    process = subprocess.Popen(
+        ["git", *args],
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_git_env(),
+    )
+    stdout_pipe = cast("io.BufferedReader", process.stdout)
+    stderr_pipe = cast("io.BufferedReader", process.stderr)
+    stdout_chunks: list[str] = []
+
+    def drain_stdout() -> None:
+        data = stdout_pipe.read()
+        if data:
+            stdout_chunks.append(data.decode("utf-8", errors="replace"))
+
+    thread = threading.Thread(target=drain_stdout, daemon=True)
+    thread.start()
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    stderr_chunks: list[str] = []
+    parser = GitFrameParser() if on_frame is not None else None
+
+    def emit(text: str) -> None:
+        stderr_chunks.append(text)
+        if on_frame is None or parser is None:
+            return
+        for step, detail in parser.feed(text):
+            on_frame(step, detail)
+
+    while chunk := stderr_pipe.read1(4096):
+        emit(decoder.decode(chunk))
+    tail = decoder.decode(b"", final=True)
+    if tail:
+        emit(tail)
+    if on_frame is not None and parser is not None:
+        for step, detail in parser.flush():
+            on_frame(step, detail)
+    thread.join()
+    returncode = process.wait()
+    stdout_pipe.close()
+    stderr_pipe.close()
+    return subprocess.CompletedProcess(
+        list(args), returncode, "".join(stdout_chunks), "".join(stderr_chunks)
     )
 
 
@@ -182,7 +263,11 @@ def _is_remote_url(url: str) -> bool:
     return bool(_REMOTE_SCHEME_RE.match(url) or _SCP_SYNTAX_RE.match(url))
 
 
-def ensure_cache(url: str, cache_dir: Path) -> None:
+def ensure_cache(
+    url: str,
+    cache_dir: Path,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> None:
     """
     Create or repair the bare cache of ``url`` at ``cache_dir``.
 
@@ -191,16 +276,19 @@ def ensure_cache(url: str, cache_dir: Path) -> None:
     filter. An existing path that is not a bare git repository is refused
     with an error naming the path and the delete fix. A cache whose
     ``origin`` url differs from ``url`` is re-pointed with
-    ``git remote set-url origin``.
+    ``git remote set-url origin``. ``on_frame`` receives the clone progress
+    frames as ``(step, detail)`` pairs; without one the clone stays silent.
     """
     cache_dir = Path(cache_dir)
     if not cache_dir.exists():
         cache_dir.parent.mkdir(parents=True, exist_ok=True)
         args = ["clone", "--bare", "--no-checkout"]
+        if on_frame is not None:
+            args.append("--progress")
         if _is_remote_url(url):
             args.append("--filter=blob:none")
         args += [url, str(cache_dir)]
-        result = _run(args, cwd=cache_dir.parent)
+        result = _run_streaming(args, cwd=cache_dir.parent, on_frame=on_frame)
         _check(result, f"could not clone {url} into {cache_dir}")
         return
     valid = _run(["rev-parse", "--is-bare-repository"], cwd=cache_dir)
@@ -229,7 +317,12 @@ def _sha_present(cache_dir: Path, sha: str) -> bool:
     return result.returncode == 0
 
 
-def ensure_sha(cache_dir: Path, url: str, sha: str) -> None:
+def ensure_sha(
+    cache_dir: Path,
+    url: str,
+    sha: str,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> None:
     """
     Ensure the cache at ``cache_dir`` holds the commit ``sha``, fetching only
     on a miss.
@@ -239,11 +332,16 @@ def ensure_sha(cache_dir: Path, url: str, sha: str) -> None:
     ``git fetch --prune origin`` with the branch and tag refspecs retrieves
     every sha reachable from a branch or tag, then the sha is re-verified.
     A sha still absent is refused with "commit <sha> is unreachable from
-    <url>".
+    <url>". ``on_frame`` receives the fetch progress frames as ``(step,
+    detail)`` pairs; without one the fetch stays silent.
     """
     if _sha_present(cache_dir, sha):
         return
-    result = _run(["fetch", "--prune", "origin", *_FETCH_REFSPECS], cwd=cache_dir)
+    args = ["fetch"]
+    if on_frame is not None:
+        args.append("--progress")
+    args += ["--prune", "origin", *_FETCH_REFSPECS]
+    result = _run_streaming(args, cwd=cache_dir, on_frame=on_frame)
     _check(result, f"could not fetch from {url}")
     if not _sha_present(cache_dir, sha):
         raise WorkspaceError(f"commit {sha} is unreachable from {url}")
@@ -401,7 +499,11 @@ def _checkout_relative(checkout: Path, path: Path) -> str:
     return path.resolve().relative_to(checkout.resolve()).as_posix()
 
 
-def sync_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> None:
+def sync_submodules(
+    checkout: Path,
+    ref_filter: RefFilter | None = None,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> None:
     """
     Initialize and update the git submodules of a module checkout.
 
@@ -417,7 +519,9 @@ def sync_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> None
     paths with ``git submodule update --init --recursive -- <paths>``, a
     no-op when no path is kept, and the dirty refusal covers the kept
     submodules only. Excluded submodule paths stay uninitialized. Without a
-    filter every submodule is handled, as before.
+    filter every submodule is handled, as before. ``on_frame`` receives the
+    update progress frames as ``(step, detail)`` pairs; without one the
+    update stays silent.
     """
     checkout = Path(checkout)
     if not (checkout / ".gitmodules").is_file():
@@ -439,10 +543,28 @@ def sync_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> None
                 " the changes first"
             )
     args = ["submodule", "update", "--init", "--recursive"]
+    if on_frame is not None:
+        args.append("--progress")
     if ref_filter is not None:
         args += ["--", *selected]
-    result = _run(args, cwd=checkout)
+    result = _run_streaming(args, cwd=checkout, on_frame=on_frame)
     _check(result, f"could not update the submodules of {checkout}")
+
+
+def has_submodules(checkout: Path, ref_filter: RefFilter | None = None) -> bool:
+    """True when the checkout carries at least one submodule the filter keeps.
+
+    Mirrors the selection ``sync_submodules`` runs: a checkout without a
+    ``.gitmodules`` file, or one whose submodule paths the filter all
+    exclude, carries no submodule work. The sync loop uses this to avoid
+    announcing a submodule step that would be a no-op.
+    """
+    checkout = Path(checkout)
+    if not (checkout / ".gitmodules").is_file():
+        return False
+    return any(
+        _nested_selected(ref_filter, path) for path in _gitmodules_paths(checkout)
+    )
 
 
 def _nested_selection(checkout: Path) -> tuple[ModulesConfig, str, Lock] | None:
@@ -497,6 +619,19 @@ def _reject_escaping_paths(checkout: Path, config: ModulesConfig) -> None:
                 f"{checkout}: module {module.name!r} path {module.path}"
                 " escapes the nested checkout root"
             )
+
+
+def has_nested_project(checkout: Path) -> bool:
+    """True when the checkout declares a Foxy project with at least one module.
+
+    An invalid nested configuration returns True so ``sync_nested`` runs and
+    reports the real error instead of being skipped as a no-op. The sync loop
+    uses this to avoid announcing a nested step that would be a no-op.
+    """
+    try:
+        return bool(read_modules(checkout).modules)
+    except ModuleConfigError:
+        return True
 
 
 def sync_nested(
@@ -730,24 +865,40 @@ def _checkout_worktree(path: Path, sha: str) -> None:
         _check(result, f"could not detach {path} at {sha}")
 
 
-def _readd_worktree(path: Path, sha: str, cache_dir: Path) -> None:
+def _readd_worktree(
+    path: Path,
+    sha: str,
+    cache_dir: Path,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> None:
     """
     Prune stale registrations, then add a detached worktree at ``path``.
 
     Prune clears a registration whose directory was deleted by hand, so the
     re-add works. A directory git refuses to overwrite — contents under a
     broken ``.git`` file — is not deleted: the error names the path and the
-    delete fix.
+    delete fix. ``on_frame`` receives the ``Updating files`` progress frames
+    as ``(step, detail)`` pairs; ``git worktree add`` takes no
+    ``--progress`` flag and emits the frames by itself.
     """
     prune = _run(["worktree", "prune"], cwd=cache_dir)
     _check(prune, f"could not prune the worktrees of {cache_dir}")
-    result = _run(["worktree", "add", "--detach", str(path), sha], cwd=cache_dir)
+    result = _run_streaming(
+        ["worktree", "add", "--detach", str(path), sha],
+        cwd=cache_dir,
+        on_frame=on_frame,
+    )
     if result.returncode != 0 and path.exists():
         raise WorkspaceError(f"delete {path} and re-run foxy-project module sync")
     _check(result, f"could not add the worktree {path} at {sha}")
 
 
-def _switch_worktree(path: Path, sha: str, cache_dir: Path) -> None:
+def _switch_worktree(
+    path: Path,
+    sha: str,
+    cache_dir: Path,
+    on_frame: Callable[[str, str], None] | None = None,
+) -> None:
     """
     Bring the checkout at ``path`` to ``sha`` through the cache's worktrees.
 
@@ -772,7 +923,7 @@ def _switch_worktree(path: Path, sha: str, cache_dir: Path) -> None:
                 return
         elif any(path.iterdir()):
             raise WorkspaceError(f"{path} exists but is not a git repository")
-    _readd_worktree(path, sha, cache_dir)
+    _readd_worktree(path, sha, cache_dir, on_frame)
 
 
 def _sparse_patterns(ref_filter: RefFilter | None) -> tuple[str, ...]:
@@ -862,6 +1013,8 @@ def materialize_checkout(
     path: Path,
     cache_dir: Path,
     ref_filter: RefFilter | None = None,
+    on_frame: Callable[[str, str], None] | None = None,
+    on_step: Callable[[str], None] | None = None,
 ) -> None:
     """
     Materialize the checkout of ``sha`` from ``url`` at ``path``, detached.
@@ -872,13 +1025,23 @@ def materialize_checkout(
     the worktree at ``path`` is switched to the sha. ``ref_filter`` verifies
     its entries at the locked sha, applies the no-cone sparse patterns, or
     restores a full checkout when the ref carries no filter. Never moves to
-    a newer commit than the locked sha.
+    a newer commit than the locked sha. ``on_frame`` receives the progress
+    frames of the cache, fetch, and worktree steps as ``(step, detail)``
+    pairs; without one the run stays silent. ``on_step`` is called with the
+    step word — ``cloning``, ``fetching``, ``checking out`` — as each phase
+    starts; without one the phases go unannounced.
     """
     path = Path(path)
-    ensure_cache(url, cache_dir)
-    ensure_sha(cache_dir, url, sha)
+    if on_step is not None:
+        on_step("cloning")
+    ensure_cache(url, cache_dir, on_frame)
+    if on_step is not None:
+        on_step("fetching")
+    ensure_sha(cache_dir, url, sha, on_frame)
     _verify_filter_entries(cache_dir, sha, ref_filter)
-    _switch_worktree(path, sha, cache_dir)
+    if on_step is not None:
+        on_step("checking out")
+    _switch_worktree(path, sha, cache_dir, on_frame)
     apply_ref_filter(path, ref_filter)
 
 
